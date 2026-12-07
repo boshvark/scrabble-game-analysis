@@ -9,5 +9,8 @@ description = "End-to-end Scrabble scoresheet to .gcg conversion and game analys
 readme = "README.md"
 requires-python = ">=3.9"
 
+[project.scripts]
+scrabble-analysis = "scrabble_analysis.cli:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
