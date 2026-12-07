@@ -1,0 +1,500 @@
+"""Deterministic coordinate reconstruction solver for Scrabble scoresheet move lists."""
+
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass, field
+from typing import FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
+
+from scrabble_analysis.board import (
+    BOARD_SIZE,
+    CENTER,
+    LETTER_DISTRIBUTION,
+    Board,
+    Direction,
+    Placement,
+    PlacementResult,
+    format_coord,
+    parse_coord,
+)
+from scrabble_analysis.gcg import (
+    EventKind,
+    GcgEvent,
+    GcgGame,
+    ReplayError,
+    replay_game,
+)
+
+
+@dataclass(frozen=True)
+class ObservedTurn:
+    """A single turn transcribed from a scoresheet before coordinates are resolved."""
+
+    player: str
+    kind: EventKind
+    rack: str = ""
+    word: Optional[str] = None
+    score: int = 0
+    cumulative: Optional[int] = None
+    coord: Optional[str] = None
+    exchanged: Optional[str] = None
+    unplayed: Optional[str] = None
+    playthrough_indices: Optional[Tuple[int, ...]] = None
+    blanks_known: bool = True
+
+
+@dataclass
+class ReconstructResult:
+    """Outcome of attempting to reconstruct .gcg coordinates for a sequence of turns."""
+
+    games: List[GcgGame] = field(default_factory=list)
+    nodes_explored: int = 0
+    max_depth_reached: int = 0
+    failed_turn_index: Optional[int] = None
+    diagnostics: List[str] = field(default_factory=list)
+
+    @property
+    def success(self) -> bool:
+        """Return True if at least one valid full-game reconstruction was found."""
+        return len(self.games) > 0
+
+    @property
+    def is_unique(self) -> bool:
+        """Return True if exactly one valid reconstruction was found."""
+        return len(self.games) == 1
+
+
+def _rack_contains(rack: str, required: str) -> bool:
+    """Return True if the rack multiset contains all required tiles."""
+    rack_counts = Counter(rack)
+    req_counts = Counter(required)
+    return all(rack_counts[tile] >= count for tile, count in req_counts.items())
+
+
+def _within_bag_limits(
+    current_counts: Counter[str],
+    placed_rack_tiles: str,
+) -> bool:
+    """Return True if adding placed_rack_tiles keeps all tile counts within 100-tile limits."""
+    added = Counter(placed_rack_tiles)
+    for tile, count in added.items():
+        if current_counts[tile] + count > LETTER_DISTRIBUTION.get(tile, 0):
+            return False
+    return True
+
+
+def _blank_variants(
+    placed_chars: List[str],
+    rack: str,
+    blanks_known: bool,
+    final_board: Optional[Board],
+    positions: List[Tuple[int, int]],
+    is_withdrawn: bool,
+) -> List[List[str]]:
+    """Generate candidate natural-vs-blank assignments for newly placed letters."""
+    if blanks_known:
+        return [placed_chars]
+
+    # Respect any blank markers already known from the final board grid.
+    fixed_blanks: Set[int] = set()
+    if final_board is not None and not is_withdrawn:
+        for i, (r, c) in enumerate(positions):
+            cell = final_board.get(r, c)
+            if cell is not None and cell.islower():
+                fixed_blanks.add(i)
+
+    base = [
+        ch.lower() if i in fixed_blanks else ch.upper()
+        for i, ch in enumerate(placed_chars)
+    ]
+
+    # Determine how many additional blanks could possibly be used from the rack.
+    max_blanks = rack.count("?") if rack else 2
+    variants: List[List[str]] = []
+
+    def backtrack(idx: int, current: List[str], blanks_used: int) -> None:
+        if idx == len(base):
+            if not rack or _rack_contains(
+                rack,
+                "".join("?" if ch.islower() else ch for ch in current),
+            ):
+                variants.append(list(current))
+            return
+        if idx in fixed_blanks:
+            backtrack(idx + 1, current, blanks_used)
+            return
+        # Try keeping this letter as a natural tile.
+        backtrack(idx + 1, current, blanks_used)
+        # Try assigning this letter as a blank if blank budget permits.
+        if blanks_used < max_blanks:
+            current[idx] = current[idx].lower()
+            backtrack(idx + 1, current, blanks_used + 1)
+            current[idx] = current[idx].upper()
+
+    backtrack(0, list(base), len(fixed_blanks))
+    return variants
+
+
+def generate_candidates(
+    board: Board,
+    turn: ObservedTurn,
+    *,
+    is_withdrawn: bool = False,
+    final_board: Optional[Board] = None,
+    final_board_complete: bool = False,
+    lexicon: Optional[FrozenSet[str]] = None,
+    break_opening_symmetry: bool = True,
+    reserved_tile_counts: Optional[Counter[str]] = None,
+) -> List[PlacementResult]:
+    """Generate all legal board placements matching an ObservedTurn's constraints."""
+    if turn.kind != EventKind.PLAY or not turn.word:
+        return []
+
+    word = turn.word
+    length = len(word)
+    board_empty = board.is_empty()
+    current_counts = board.tile_counts()
+    if reserved_tile_counts is not None and not is_withdrawn:
+        current_counts = current_counts + reserved_tile_counts
+
+    # Determine candidate (row, col, direction) starts.
+    starts: List[Tuple[int, int, Direction]] = []
+    if turn.coord is not None:
+        starts.append(parse_coord(turn.coord))
+    elif board_empty:
+        directions = [Direction.ACROSS]
+        if not break_opening_symmetry or final_board is not None:
+            directions.append(Direction.DOWN)
+        for direction in directions:
+            if direction == Direction.ACROSS:
+                for offset in range(length):
+                    col = CENTER[1] - offset
+                    if 0 <= col and col + length <= BOARD_SIZE:
+                        starts.append((CENTER[0], col, Direction.ACROSS))
+            else:
+                for offset in range(length):
+                    row = CENTER[0] - offset
+                    if 0 <= row and row + length <= BOARD_SIZE:
+                        starts.append((row, CENTER[1], Direction.DOWN))
+    else:
+        for direction in (Direction.ACROSS, Direction.DOWN):
+            if direction == Direction.ACROSS:
+                for r in range(BOARD_SIZE):
+                    for c in range(BOARD_SIZE - length + 1):
+                        starts.append((r, c, Direction.ACROSS))
+            else:
+                for r in range(BOARD_SIZE - length + 1):
+                    for c in range(BOARD_SIZE):
+                        starts.append((r, c, Direction.DOWN))
+
+    results: List[PlacementResult] = []
+    playthrough_set = set(turn.playthrough_indices) if turn.playthrough_indices is not None else None
+
+    for row, col, direction in starts:
+        dr, dc = (0, 1) if direction == Direction.ACROSS else (1, 0)
+        end_r = row + dr * (length - 1)
+        end_c = col + dc * (length - 1)
+
+        # Reject positions bordered along the main axis by an existing tile.
+        br, bc = row - dr, col - dc
+        if 0 <= br < BOARD_SIZE and 0 <= bc < BOARD_SIZE and board.get(br, bc) is not None:
+            continue
+        ar, ac = end_r + dr, end_c + dc
+        if 0 <= ar < BOARD_SIZE and 0 <= ac < BOARD_SIZE and board.get(ar, ac) is not None:
+            continue
+
+        pattern_chars: List[str] = []
+        placed_indices: List[int] = []
+        placed_positions: List[Tuple[int, int]] = []
+        placed_chars: List[str] = []
+        possible = True
+
+        for idx, ch in enumerate(word):
+            r = row + dr * idx
+            c = col + dc * idx
+            existing = board.get(r, c)
+
+            if existing is not None:
+                if existing.upper() != ch.upper():
+                    possible = False
+                    break
+                if playthrough_set is not None and idx not in playthrough_set:
+                    possible = False
+                    break
+                pattern_chars.append(".")
+            else:
+                if playthrough_set is not None and idx in playthrough_set:
+                    possible = False
+                    break
+                if final_board is not None and not is_withdrawn:
+                    fb_cell = final_board.get(r, c)
+                    if fb_cell is None:
+                        if final_board_complete:
+                            possible = False
+                            break
+                    else:
+                        if fb_cell.upper() != ch.upper():
+                            possible = False
+                            break
+                        if turn.blanks_known and fb_cell.islower() != ch.islower():
+                            possible = False
+                            break
+                pattern_chars.append(ch)
+                placed_indices.append(idx)
+                placed_positions.append((r, c))
+                placed_chars.append(ch)
+
+        if not possible or not placed_chars or len(placed_chars) > 7:
+            continue
+
+        for variant in _blank_variants(
+            placed_chars,
+            turn.rack,
+            turn.blanks_known,
+            final_board,
+            placed_positions,
+            is_withdrawn,
+        ):
+            rack_used = "".join("?" if ch.islower() else ch for ch in variant)
+            if turn.rack and not _rack_contains(turn.rack, rack_used):
+                continue
+            if not _within_bag_limits(current_counts, rack_used):
+                continue
+
+            full_pattern = list(pattern_chars)
+            for p_idx, ch in zip(placed_indices, variant):
+                full_pattern[p_idx] = ch
+
+            placement = Placement(
+                row=row,
+                col=col,
+                direction=direction,
+                word="".join(full_pattern),
+            )
+            try:
+                res = board.evaluate_placement(placement)
+            except ValueError:
+                continue
+
+            if res.score != turn.score:
+                continue
+
+            if lexicon is not None and not is_withdrawn:
+                if res.main_word not in lexicon:
+                    continue
+                if any(cw not in lexicon for cw in res.cross_words):
+                    continue
+
+            results.append(res)
+
+    return results
+
+
+def reconstruct_game(
+    player1_nick: str,
+    player1_name: str,
+    player2_nick: str,
+    player2_name: str,
+    turns: Sequence[ObservedTurn],
+    *,
+    lexicon_name: str = "NWL23",
+    lexicon_words: Optional[Iterable[str]] = None,
+    final_board: Optional[Board] = None,
+    final_board_complete: bool = False,
+    max_solutions: int = 2,
+    max_nodes: int = 100_000,
+) -> ReconstructResult:
+    """Reconstruct valid .gcg games from a sequence of ObservedTurn records."""
+    lexicon: Optional[FrozenSet[str]] = (
+        frozenset(w.strip().upper() for w in lexicon_words if w.strip())
+        if lexicon_words is not None
+        else None
+    )
+
+    # Identify plays that are immediately withdrawn on the next event by the same player.
+    withdrawn_indices: Set[int] = set()
+    for idx in range(len(turns) - 1):
+        if (
+            turns[idx].kind == EventKind.PLAY
+            and turns[idx + 1].kind == EventKind.PHONY_WITHDRAWAL
+            and turns[idx].player == turns[idx + 1].player
+        ):
+            withdrawn_indices.add(idx)
+
+    # Reserve end-of-game unplayed tiles so mid-game placements cannot exceed bag limits.
+    reserved_unplayed: Counter[str] = Counter()
+    for turn in turns:
+        if turn.kind in (EventKind.END_RACK_BONUS, EventKind.END_RACK_PENALTY) and turn.unplayed:
+            reserved_unplayed.update(turn.unplayed)
+
+    board = Board()
+    scores = {player1_nick: 0, player2_nick: 0}
+    built_events: List[GcgEvent] = []
+    last_play_by_player: dict[str, PlacementResult] = {}
+    outcome = ReconstructResult()
+
+    def search(idx: int) -> None:
+        if len(outcome.games) >= max_solutions or outcome.nodes_explored >= max_nodes:
+            return
+        outcome.nodes_explored += 1
+        if idx > outcome.max_depth_reached:
+            outcome.max_depth_reached = idx
+
+        if idx == len(turns):
+            # Verify that the final board matches any provided final_board constraint.
+            if final_board is not None:
+                for r in range(BOARD_SIZE):
+                    for c in range(BOARD_SIZE):
+                        expected = final_board.get(r, c)
+                        actual = board.get(r, c)
+                        if expected is not None:
+                            if actual is None or actual.upper() != expected.upper():
+                                return
+                        elif final_board_complete and actual is not None:
+                            return
+
+            game = GcgGame(
+                player1_nick=player1_nick,
+                player1_name=player1_name,
+                player2_nick=player2_nick,
+                player2_name=player2_name,
+                lexicon=lexicon_name,
+                events=list(built_events),
+            )
+            # Confirm the assembled game passes the independent .gcg replay validator.
+            try:
+                replay_game(game)
+            except ReplayError:
+                return
+            outcome.games.append(game)
+            return
+
+        turn = turns[idx]
+        if turn.player not in scores:
+            outcome.diagnostics.append(f"Turn {idx}: unknown player {turn.player!r}.")
+            return
+
+        if turn.kind == EventKind.PLAY:
+            is_withdrawn = idx in withdrawn_indices
+            candidates = generate_candidates(
+                board,
+                turn,
+                is_withdrawn=is_withdrawn,
+                final_board=final_board,
+                final_board_complete=final_board_complete,
+                lexicon=lexicon,
+                reserved_tile_counts=reserved_unplayed,
+            )
+            if not candidates:
+                return
+
+            # For a play that is immediately withdrawn, only one legal placement is needed.
+            if is_withdrawn:
+                candidates = candidates[:1]
+
+            prev_last = last_play_by_player.get(turn.player)
+            for cand in candidates:
+                if len(outcome.games) >= max_solutions or outcome.nodes_explored >= max_nodes:
+                    break
+                board.apply_placement(cand.placement)
+                scores[turn.player] += cand.score
+                if turn.cumulative is not None and scores[turn.player] != turn.cumulative:
+                    scores[turn.player] -= cand.score
+                    board.undo_placement(cand)
+                    continue
+
+                rack = turn.rack if turn.rack else cand.rack_tiles_used
+                built_events.append(
+                    GcgEvent(
+                        player=turn.player,
+                        kind=EventKind.PLAY,
+                        rack=rack,
+                        coord=format_coord(
+                            cand.placement.row,
+                            cand.placement.col,
+                            cand.placement.direction,
+                        ),
+                        word=cand.placement.word,
+                        score=cand.score,
+                        cumulative=scores[turn.player],
+                    )
+                )
+                last_play_by_player[turn.player] = cand
+
+                search(idx + 1)
+
+                built_events.pop()
+                if prev_last is None:
+                    last_play_by_player.pop(turn.player, None)
+                else:
+                    last_play_by_player[turn.player] = prev_last
+                scores[turn.player] -= cand.score
+                board.undo_placement(cand)
+
+        elif turn.kind == EventKind.PHONY_WITHDRAWAL:
+            last_res = last_play_by_player.get(turn.player)
+            if last_res is None or turn.score != -last_res.score:
+                return
+            board.undo_placement(last_res)
+            scores[turn.player] += turn.score
+            if turn.cumulative is not None and scores[turn.player] != turn.cumulative:
+                scores[turn.player] -= turn.score
+                board.apply_placement(last_res.placement)
+                return
+
+            rack = turn.rack if turn.rack else last_res.rack_tiles_used
+            built_events.append(
+                GcgEvent(
+                    player=turn.player,
+                    kind=EventKind.PHONY_WITHDRAWAL,
+                    rack=rack,
+                    score=turn.score,
+                    cumulative=scores[turn.player],
+                )
+            )
+            del last_play_by_player[turn.player]
+
+            search(idx + 1)
+
+            built_events.pop()
+            last_play_by_player[turn.player] = last_res
+            scores[turn.player] -= turn.score
+            board.apply_placement(last_res.placement)
+
+        else:
+            scores[turn.player] += turn.score
+            if turn.cumulative is not None and scores[turn.player] != turn.cumulative:
+                scores[turn.player] -= turn.score
+                return
+
+            built_events.append(
+                GcgEvent(
+                    player=turn.player,
+                    kind=turn.kind,
+                    rack=turn.rack,
+                    exchanged=turn.exchanged,
+                    unplayed=turn.unplayed,
+                    score=turn.score,
+                    cumulative=scores[turn.player],
+                )
+            )
+
+            search(idx + 1)
+
+            built_events.pop()
+            scores[turn.player] -= turn.score
+
+    search(0)
+
+    if not outcome.success:
+        outcome.failed_turn_index = outcome.max_depth_reached
+        if outcome.nodes_explored >= max_nodes:
+            outcome.diagnostics.append(
+                f"Search exceeded max_nodes={max_nodes} (furthest turn reached: {outcome.max_depth_reached})."
+            )
+        else:
+            outcome.diagnostics.append(
+                f"No valid placement sequence found past turn index {outcome.max_depth_reached}."
+            )
+
+    return outcome

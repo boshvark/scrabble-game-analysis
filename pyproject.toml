@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "scrabble-analysis"
+version = "0.1.0"
+description = "End-to-end Scrabble scoresheet to .gcg conversion and game analysis pipeline."
+readme = "README.md"
+requires-python = ">=3.9"
+
+[tool.setuptools.packages.find]
+where = ["src"]
