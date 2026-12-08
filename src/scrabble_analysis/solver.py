@@ -16,6 +16,7 @@ from scrabble_analysis.board import (
     PlacementResult,
     format_coord,
     parse_coord,
+    sort_rack,
 )
 from scrabble_analysis.gcg import (
     EventKind,
@@ -143,6 +144,7 @@ def generate_candidates(
     final_board: Optional[Board] = None,
     final_board_complete: bool = False,
     lexicon: Optional[FrozenSet[str]] = None,
+    strict_cross_words: bool = True,
     break_opening_symmetry: bool = True,
     reserved_tile_counts: Optional[Counter[str]] = None,
 ) -> List[PlacementResult]:
@@ -279,13 +281,16 @@ def generate_candidates(
             if res.score != turn.score:
                 continue
 
-            if lexicon is not None and not is_withdrawn:
-                if res.main_word not in lexicon:
-                    continue
+            # Never reject main_word so unchallenged main-word phonies remain solvable.
+            if lexicon is not None and not is_withdrawn and strict_cross_words:
                 if any(cw not in lexicon for cw in res.cross_words):
                     continue
 
             results.append(res)
+
+    # Prefer placements with fewer invalid cross-words when exploring relaxed lexicon passes.
+    if lexicon is not None and not is_withdrawn and not strict_cross_words and len(results) > 1:
+        results.sort(key=lambda r: sum(1 for cw in r.cross_words if cw not in lexicon))
 
     return results
 
@@ -306,10 +311,70 @@ def reconstruct_game(
 ) -> ReconstructResult:
     """Reconstruct valid .gcg games from a sequence of ObservedTurn records."""
     lexicon: Optional[FrozenSet[str]] = (
-        frozenset(w.strip().upper() for w in lexicon_words if w.strip())
-        if lexicon_words is not None
-        else None
+        lexicon_words
+        if isinstance(lexicon_words, frozenset)
+        else (
+            frozenset(w.strip().upper() for w in lexicon_words if w.strip())
+            if lexicon_words is not None
+            else None
+        )
     )
+
+    result = _reconstruct_pass(
+        player1_nick,
+        player1_name,
+        player2_nick,
+        player2_name,
+        turns,
+        lexicon_name=lexicon_name,
+        lexicon=lexicon,
+        strict_cross_words=True,
+        final_board=final_board,
+        final_board_complete=final_board_complete,
+        max_solutions=max_solutions,
+        max_nodes=max_nodes,
+    )
+
+    # Fall back to soft cross-word ranking if an unchallenged phony cross-word blocked strict pruning.
+    if not result.success and lexicon is not None:
+        relaxed = _reconstruct_pass(
+            player1_nick,
+            player1_name,
+            player2_nick,
+            player2_name,
+            turns,
+            lexicon_name=lexicon_name,
+            lexicon=lexicon,
+            strict_cross_words=False,
+            final_board=final_board,
+            final_board_complete=final_board_complete,
+            max_solutions=max_solutions,
+            max_nodes=max_nodes,
+        )
+        if relaxed.success:
+            relaxed.diagnostics.append(
+                "Used relaxed cross-word lexicon pass (likely due to an unchallenged phony cross-word)."
+            )
+            return relaxed
+    return result
+
+
+def _reconstruct_pass(
+    player1_nick: str,
+    player1_name: str,
+    player2_nick: str,
+    player2_name: str,
+    turns: Sequence[ObservedTurn],
+    *,
+    lexicon_name: str,
+    lexicon: Optional[FrozenSet[str]],
+    strict_cross_words: bool,
+    final_board: Optional[Board],
+    final_board_complete: bool,
+    max_solutions: int,
+    max_nodes: int,
+) -> ReconstructResult:
+    """Run a single backtracking reconstruction pass with the given cross-word strictness."""
 
     # Identify plays that are immediately withdrawn on the next event by the same player.
     withdrawn_indices: Set[int] = set()
@@ -383,6 +448,7 @@ def reconstruct_game(
                 final_board=final_board,
                 final_board_complete=final_board_complete,
                 lexicon=lexicon,
+                strict_cross_words=strict_cross_words,
                 reserved_tile_counts=reserved_unplayed,
             )
             if not candidates:
@@ -403,7 +469,7 @@ def reconstruct_game(
                     board.undo_placement(cand)
                     continue
 
-                rack = turn.rack if turn.rack else cand.rack_tiles_used
+                rack = sort_rack(turn.rack if turn.rack else cand.rack_tiles_used)
                 built_events.append(
                     GcgEvent(
                         player=turn.player,
@@ -442,7 +508,7 @@ def reconstruct_game(
                 board.apply_placement(last_res.placement)
                 return
 
-            rack = turn.rack if turn.rack else last_res.rack_tiles_used
+            rack = sort_rack(turn.rack if turn.rack else last_res.rack_tiles_used)
             built_events.append(
                 GcgEvent(
                     player=turn.player,
@@ -471,9 +537,9 @@ def reconstruct_game(
                 GcgEvent(
                     player=turn.player,
                     kind=turn.kind,
-                    rack=turn.rack,
+                    rack=sort_rack(turn.rack) if turn.rack else "",
                     exchanged=turn.exchanged,
-                    unplayed=turn.unplayed,
+                    unplayed=sort_rack(turn.unplayed) if turn.unplayed else None,
                     score=turn.score,
                     cumulative=scores[turn.player],
                 )

@@ -12,6 +12,7 @@ from scrabble_analysis.board import (
     format_coord,
     parse_coord,
     rack_value,
+    sort_rack,
 )
 
 
@@ -81,6 +82,11 @@ class TestBoardAndScoring(unittest.TestCase):
         """Verify rack point totals including blanks."""
         self.assertEqual(rack_value("RRT"), 3)
         self.assertEqual(rack_value("Q?Z"), 20)
+
+    def test_sort_rack_puts_blanks_first(self) -> None:
+        """Verify sort_rack places '?' blanks before A-Z letters."""
+        self.assertEqual(sort_rack("EYE?IAD"), "?ADEEIY")
+        self.assertEqual(sort_rack("Z?A?B"), "??ABZ")
 
 
 if __name__ == "__main__":

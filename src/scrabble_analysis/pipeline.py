@@ -24,6 +24,7 @@ from scrabble_analysis.extract import (
     sheet_to_observed_turns,
 )
 from scrabble_analysis.gcg import GcgGame, write_gcg
+from scrabble_analysis.lexicon import load_lexicon
 from scrabble_analysis.pdf import prepare_input_images
 from scrabble_analysis.solver import ReconstructResult, reconstruct_game
 
@@ -96,6 +97,9 @@ def _reconstruct_with_fallbacks(
         round_meta.opponent_name if round_meta and round_meta.opponent_name else None
     )
     lexicon_name = _infer_lexicon(sheet, scorecard, default_lexicon)
+    resolved_lexicon = (
+        lexicon_words if lexicon_words is not None else load_lexicon(lexicon_name)
+    )
 
     (
         p1_nick,
@@ -139,7 +143,7 @@ def _reconstruct_with_fallbacks(
             p2_name,
             turns_arg,
             lexicon_name=lexicon_name,
-            lexicon_words=lexicon_words,
+            lexicon_words=resolved_lexicon,
             final_board=board_arg,
             final_board_complete=complete_arg,
             max_solutions=2,

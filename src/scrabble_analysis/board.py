@@ -203,6 +203,11 @@ def rack_value(tiles: str) -> int:
     return sum(LETTER_VALUES[ch] for ch in tiles)
 
 
+def sort_rack(rack: str) -> str:
+    """Sort a rack string alphabetically with blanks ('?') placed before A-Z letters."""
+    return "".join(sorted(rack, key=lambda ch: (0 if ch == "?" else 1, ch)))
+
+
 def square_multipliers(row: int, col: int) -> Tuple[int, int]:
     """Return (letter_multiplier, word_multiplier) for a newly covered square."""
     pos = (row, col)

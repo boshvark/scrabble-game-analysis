@@ -122,6 +122,26 @@ class TestCoordinateSolver(unittest.TestCase):
         self.assertFalse(result.success)
         self.assertEqual(result.failed_turn_index, 2)
 
+    def test_reconstruct_alphabetizes_racks_and_allows_unchallenged_phonies(self) -> None:
+        """Verify racks are sorted with '?' first and unchallenged phonies still solve."""
+        # Lexicon contains neither the main-word phony ZAx nor any cross-word formed by QI.
+        tiny_lexicon = frozenset({"CAT", "DOG"})
+        turns = [
+            ObservedTurn("Alice", EventKind.PLAY, rack="Z?A", word="ZAx", score=22, cumulative=22),
+            ObservedTurn("Bob", EventKind.PLAY, rack="QI", word="QI", score=23, cumulative=23),
+        ]
+        res = reconstruct_game(
+            "Alice",
+            "Alice",
+            "Bob",
+            "Bob",
+            turns,
+            lexicon_words=tiny_lexicon,
+        )
+        self.assertTrue(res.success)
+        self.assertEqual(res.games[0].events[0].rack, "?AZ")
+        self.assertEqual(res.games[0].events[1].rack, "IQ")
+
 
 if __name__ == "__main__":
     unittest.main()
