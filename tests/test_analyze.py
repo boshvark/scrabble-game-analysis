@@ -12,9 +12,11 @@ from scrabble_analysis.analyze import (
     format_clock_mmss,
     parse_macondo_json,
 )
+from scrabble_analysis.board import Board, Direction, Placement
 from scrabble_analysis.coach import (
     CoachingNarrative,
     annotate_gcg_with_analysis,
+    format_move_with_playthrough,
     generate_coaching_report,
     render_deterministic_summary,
 )
@@ -273,13 +275,69 @@ class TestAnalyzeAndCoach(unittest.TestCase):
             any("8G GIFTEE scores 8 more" in n for n in game.events[0].notes)
         )
         self.assertEqual(game.notes[0], "Manual end note.")
-        self.assertTrue(any("=== Game Summary ===" in n for n in game.notes))
-        self.assertTrue(any("=== Turn-by-Turn Engine Breakdown ===" in n for n in game.notes))
+        self.assertEqual(game.notes[1], "[Macondo + Gemini]")
+        self.assertEqual(game.notes[2], "=== Game Summary ===")
+        self.assertTrue(any(n == "=== Turn-by-Turn Engine Breakdown ===" for n in game.notes))
+        # Ensure summary body lines are not redundantly prefixed with [Macondo + Gemini].
+        self.assertEqual(sum(1 for n in game.notes if n.startswith("[Macondo + Gemini]")), 1)
 
         # Annotated .gcg must still parse and replay cleanly.
         serialized = write_gcg(game)
         reparsed = parse_gcg(serialized)
         self.assertEqual(replay_game(reparsed).scores, {"MikeThelen": 14, "WillAnderson": 0})
+
+    def test_playthrough_parenthesization_in_notes_not_events(self) -> None:
+        """Verify play-through dots expand to parenthesized letters in #notes but stay dots in events."""
+        board = Board()
+        board.apply_placement(Placement(7, 3, Direction.ACROSS, "WEIRD"))
+        self.assertEqual(format_move_with_playthrough("E5 CEM.NTA", board), "E5 CEM(E)NTA")
+        self.assertEqual(format_move_with_playthrough("8C A.....", board), "8C A(WEIRD)")
+        self.assertEqual(format_move_with_playthrough("(exch OOQU)", board), "(exch OOQU)")
+
+        game = parse_gcg(
+            "#lexicon WOW24\n"
+            "#player1 JohnHopkins John Hopkins\n"
+            "#player2 MikeThelen Mike Thelen\n"
+            ">JohnHopkins: DEIRW 8D WEIRD +26 26\n"
+            ">MikeThelen: ACEEMNT E5 CEM.NTA +44 44\n"
+        )
+        raw_json = {
+            "turns": [
+                {
+                    "turnNumber": 2,
+                    "playerName": "MikeThelen",
+                    "rack": "ACEEMNT",
+                    "tilesInBag": 81,
+                    "playedMove": "E5 CEM.NTA",
+                    "playedScore": 44,
+                    "optimalMove": "E5 CEM.NTA",
+                    "optimalScore": 44,
+                    "winProbLoss": 0.0,
+                    "mistakeSize": "none",
+                    "phase": "Early",
+                    "topPlays": [
+                        {
+                            "move": "E5 CEM.NTA",
+                            "score": 44,
+                            "leave": "E",
+                            "winProb": 0.55,
+                            "equity": 45.0,
+                            "isPlayed": True,
+                        }
+                    ],
+                }
+            ],
+            "summaries": [],
+        }
+        analysis = parse_macondo_json(raw_json)
+        annotate_gcg_with_analysis(game, analysis, tag="Macondo + Gemini")
+        serialized = write_gcg(game)
+        # Raw .gcg event line must keep the dot.
+        self.assertIn(">MikeThelen: ACEEMNT E5 CEM.NTA +44 44", serialized)
+        # Human-readable inline note and end-of-game breakdown must parenthesize the E.
+        self.assertIn("#note [Macondo + Gemini] Optimal! Played E5 CEM(E)NTA (44, 0.0% win% loss).", serialized)
+        self.assertIn("E5 CEM(E)NTA", "\n".join(game.notes))
+        self.assertEqual(replay_game(parse_gcg(serialized)).scores, {"JohnHopkins": 26, "MikeThelen": 44})
 
 
 if __name__ == "__main__":
