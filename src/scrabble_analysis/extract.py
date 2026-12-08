@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass, field
+import difflib
 import json
 import mimetypes
 import os
@@ -11,7 +12,7 @@ from pathlib import Path
 import re
 import socket
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 import urllib.error
 import urllib.request
 
@@ -411,6 +412,54 @@ def normalize_nick(name: str) -> str:
     """Convert a display name into a whitespace-free .gcg player nickname."""
     cleaned = re.sub(r"[^A-Za-z0-9]", "", name)
     return cleaned or "Player"
+
+
+def load_known_opponents(games_dir: Optional[Path] = None) -> Set[str]:
+    """Collect known opponent display names from existing .gcg files in scrabble-games."""
+    root = games_dir or (Path.home() / "src" / "boshvark" / "scrabble-games")
+    names: Set[str] = set()
+    if not root.is_dir():
+        return names
+    for cat in ("Club", "Friendly", "Tournament"):
+        cat_dir = root / cat
+        if not cat_dir.is_dir():
+            continue
+        for gcg_path in cat_dir.rglob("*.gcg"):
+            try:
+                with open(gcg_path, encoding="utf-8", errors="ignore") as fh:
+                    for _ in range(12):
+                        line = fh.readline()
+                        if not line:
+                            break
+                        if line.startswith("#player1 ") or line.startswith("#player2 "):
+                            parts = line.strip().split(None, 2)
+                            if len(parts) == 3 and parts[2].strip():
+                                names.add(parts[2].strip())
+            except OSError:
+                continue
+    return names
+
+
+def resolve_known_opponent(
+    raw_name: str,
+    known_names: Iterable[str],
+    *,
+    cutoff: float = 0.8,
+) -> str:
+    """Disambiguate a handwritten opponent name against previously recorded opponents."""
+    cleaned = raw_name.strip()
+    if not cleaned:
+        return cleaned
+    known_list = sorted({n.strip() for n in known_names if n.strip()})
+    if not known_list:
+        return cleaned
+    lower_map = {n.lower(): n for n in known_list}
+    if cleaned.lower() in lower_map:
+        return lower_map[cleaned.lower()]
+    matches = difflib.get_close_matches(cleaned.lower(), list(lower_map.keys()), n=1, cutoff=cutoff)
+    if matches:
+        return lower_map[matches[0]]
+    return cleaned
 
 
 def parse_clock_seconds(raw: Optional[str]) -> Optional[int]:

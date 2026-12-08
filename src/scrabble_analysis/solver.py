@@ -145,6 +145,7 @@ def generate_candidates(
     final_board_complete: bool = False,
     lexicon: Optional[FrozenSet[str]] = None,
     strict_cross_words: bool = True,
+    allow_score_mismatch: bool = False,
     break_opening_symmetry: bool = True,
     reserved_tile_counts: Optional[Counter[str]] = None,
 ) -> List[PlacementResult]:
@@ -278,7 +279,7 @@ def generate_candidates(
             except ValueError:
                 continue
 
-            if res.score != turn.score:
+            if not allow_score_mismatch and res.score != turn.score:
                 continue
 
             # Never reject main_word so unchallenged main-word phonies remain solvable.
@@ -288,9 +289,19 @@ def generate_candidates(
 
             results.append(res)
 
-    # Prefer placements with fewer invalid cross-words when exploring relaxed lexicon passes.
-    if lexicon is not None and not is_withdrawn and not strict_cross_words and len(results) > 1:
-        results.sort(key=lambda r: sum(1 for cw in r.cross_words if cw not in lexicon))
+    # Prefer exact score matches first, then fewer invalid cross-words.
+    if len(results) > 1 and (allow_score_mismatch or (lexicon is not None and not strict_cross_words)):
+        results.sort(
+            key=lambda r: (
+                0 if r.score == turn.score else 1,
+                abs(r.score - turn.score),
+                (
+                    sum(1 for cw in r.cross_words if cw not in lexicon)
+                    if lexicon is not None and not is_withdrawn
+                    else 0
+                ),
+            )
+        )
 
     return results
 
@@ -306,6 +317,7 @@ def reconstruct_game(
     lexicon_words: Optional[Iterable[str]] = None,
     final_board: Optional[Board] = None,
     final_board_complete: bool = False,
+    allow_score_mismatch: bool = False,
     max_solutions: int = 2,
     max_nodes: int = 100_000,
 ) -> ReconstructResult:
@@ -329,11 +341,35 @@ def reconstruct_game(
         lexicon_name=lexicon_name,
         lexicon=lexicon,
         strict_cross_words=True,
+        allow_score_mismatch=allow_score_mismatch,
         final_board=final_board,
         final_board_complete=final_board_complete,
         max_solutions=max_solutions,
         max_nodes=max_nodes,
     )
+
+    # Trust a provided board grid over written scores when over-the-board scoring errors occurred.
+    if not result.success and final_board is not None and not allow_score_mismatch:
+        board_auth = _reconstruct_pass(
+            player1_nick,
+            player1_name,
+            player2_nick,
+            player2_name,
+            turns,
+            lexicon_name=lexicon_name,
+            lexicon=lexicon,
+            strict_cross_words=True,
+            allow_score_mismatch=True,
+            final_board=final_board,
+            final_board_complete=final_board_complete,
+            max_solutions=max_solutions,
+            max_nodes=max_nodes,
+        )
+        if board_auth.success:
+            board_auth.diagnostics.append(
+                "Trusted board grid placement over written scores (over-the-board scoring discrepancy detected)."
+            )
+            return board_auth
 
     # Fall back to soft cross-word ranking if an unchallenged phony cross-word blocked strict pruning.
     if not result.success and lexicon is not None:
@@ -346,6 +382,7 @@ def reconstruct_game(
             lexicon_name=lexicon_name,
             lexicon=lexicon,
             strict_cross_words=False,
+            allow_score_mismatch=allow_score_mismatch,
             final_board=final_board,
             final_board_complete=final_board_complete,
             max_solutions=max_solutions,
@@ -369,6 +406,7 @@ def _reconstruct_pass(
     lexicon_name: str,
     lexicon: Optional[FrozenSet[str]],
     strict_cross_words: bool,
+    allow_score_mismatch: bool,
     final_board: Optional[Board],
     final_board_complete: bool,
     max_solutions: int,
@@ -449,6 +487,7 @@ def _reconstruct_pass(
                 final_board_complete=final_board_complete,
                 lexicon=lexicon,
                 strict_cross_words=strict_cross_words,
+                allow_score_mismatch=allow_score_mismatch,
                 reserved_tile_counts=reserved_unplayed,
             )
             if not candidates:
@@ -464,7 +503,11 @@ def _reconstruct_pass(
                     break
                 board.apply_placement(cand.placement)
                 scores[turn.player] += cand.score
-                if turn.cumulative is not None and scores[turn.player] != turn.cumulative:
+                if (
+                    not allow_score_mismatch
+                    and turn.cumulative is not None
+                    and scores[turn.player] != turn.cumulative
+                ):
                     scores[turn.player] -= cand.score
                     board.undo_placement(cand)
                     continue
@@ -529,7 +572,11 @@ def _reconstruct_pass(
 
         else:
             scores[turn.player] += turn.score
-            if turn.cumulative is not None and scores[turn.player] != turn.cumulative:
+            if (
+                not allow_score_mismatch
+                and turn.cumulative is not None
+                and scores[turn.player] != turn.cumulative
+            ):
                 scores[turn.player] -= turn.score
                 return
 

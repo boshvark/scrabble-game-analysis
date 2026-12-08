@@ -99,8 +99,8 @@ class TestCoordinateSolver(unittest.TestCase):
         self.assertEqual(replayed.scores, {"MikeThelen": 126, "WillAnderson": 198})
 
     def test_reconstruct_reports_failed_turn_on_bad_score(self) -> None:
-        """Verify that an impossible score reports failure and identifies the turn."""
-        turns, ref = self._build_stripped_turns()
+        """Verify that an impossible score without a board grid reports failure and identifies the turn."""
+        turns, _ = self._build_stripped_turns()
         bad_turn = ObservedTurn(
             player=turns[2].player,
             kind=turns[2].kind,
@@ -116,8 +116,7 @@ class TestCoordinateSolver(unittest.TestCase):
             "WillAnderson",
             "Will Anderson",
             turns,
-            final_board=ref.board,
-            final_board_complete=True,
+            final_board=None,
         )
         self.assertFalse(result.success)
         self.assertEqual(result.failed_turn_index, 2)
@@ -141,6 +140,35 @@ class TestCoordinateSolver(unittest.TestCase):
         self.assertTrue(res.success)
         self.assertEqual(res.games[0].events[0].rack, "?AZ")
         self.assertEqual(res.games[0].events[1].rack, "IQ")
+
+    def test_board_grid_overrides_written_score_mistake(self) -> None:
+        """Verify board grid placement takes precedence when a turn score was miscalculated."""
+        game = parse_gcg(MINI_GAME_GCG)
+        turns, ref = self._build_stripped_turns()
+        # Corrupt turn 2's written score (PHT 26 -> 24) while keeping the true final board.
+        turns[2] = ObservedTurn(
+            player=turns[2].player,
+            kind=turns[2].kind,
+            rack=turns[2].rack,
+            word=turns[2].word,
+            score=24,
+            cumulative=38,
+        )
+        res = reconstruct_game(
+            "MikeThelen",
+            "Mike Thelen",
+            "WillAnderson",
+            "Will Anderson",
+            turns,
+            lexicon_name="CSW24",
+            final_board=ref.board,
+            final_board_complete=True,
+        )
+        self.assertTrue(res.success)
+        # Reconstructed game uses the true board score (26) rather than the miscalculated 24.
+        self.assertEqual(res.games[0].events[2].coord, "8A")
+        self.assertEqual(res.games[0].events[2].score, 26)
+        self.assertTrue(any("Trusted board grid" in d for d in res.diagnostics))
 
 
 if __name__ == "__main__":

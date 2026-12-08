@@ -17,10 +17,12 @@ from scrabble_analysis.extract import (
     classify_page,
     extract_game_sheet,
     extract_scorecard,
+    load_known_opponents,
     normalize_nick,
     parse_game_sheet_json,
     parse_scorecard_json,
     repair_side_move,
+    resolve_known_opponent,
     sheet_to_observed_turns,
 )
 from scrabble_analysis.gcg import GcgGame, write_gcg
@@ -96,6 +98,14 @@ def _reconstruct_with_fallbacks(
     opponent_override = (
         round_meta.opponent_name if round_meta and round_meta.opponent_name else None
     )
+    if opponent_override is None and sheet.opponent_name:
+        known = load_known_opponents()
+        resolved = resolve_known_opponent(sheet.opponent_name, known)
+        if resolved != sheet.opponent_name:
+            warnings.append(
+                f"Matched handwritten opponent {sheet.opponent_name!r} to known opponent {resolved!r}."
+            )
+            opponent_override = resolved
     lexicon_name = _infer_lexicon(sheet, scorecard, default_lexicon)
     resolved_lexicon = (
         lexicon_words if lexicon_words is not None else load_lexicon(lexicon_name)
@@ -136,6 +146,8 @@ def _reconstruct_with_fallbacks(
 
     last_result: Optional[ReconstructResult] = None
     for mode, board_arg, complete_arg, turns_arg in attempts:
+        # Use a tighter node budget on blank-inference fallbacks so OCR typos fail fast.
+        node_budget = min(max_nodes, 5_000) if "infer_blanks" in mode else min(max_nodes, 15_000)
         res = reconstruct_game(
             p1_nick,
             p1_name,
@@ -147,7 +159,7 @@ def _reconstruct_with_fallbacks(
             final_board=board_arg,
             final_board_complete=complete_arg,
             max_solutions=2,
-            max_nodes=max_nodes,
+            max_nodes=node_budget,
         )
         last_result = res
         if res.success:

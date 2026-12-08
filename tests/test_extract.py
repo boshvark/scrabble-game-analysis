@@ -12,6 +12,7 @@ from scrabble_analysis.extract import (
     parse_board_grid,
     parse_game_sheet_json,
     parse_scorecard_json,
+    resolve_known_opponent,
     sheet_to_observed_turns,
 )
 from scrabble_analysis.gcg import EventKind, parse_gcg, replay_game
@@ -333,6 +334,12 @@ class TestExtractAndPipeline(unittest.TestCase):
             self.assertTrue(out_gcg.exists())
             replayed = replay_game(parse_gcg(out_gcg.read_text(encoding="utf-8")))
             self.assertEqual(replayed.scores, {"MikeThelen": 14, "WillAnderson": 13})
+
+    def test_resolve_known_opponent_disambiguates_sloppy_handwriting(self) -> None:
+        """Verify fuzzy opponent matching resolves minor OCR typos like Matt Camik."""
+        known = {"Matt Canik", "Will Anderson", "Lauren Fitch"}
+        self.assertEqual(resolve_known_opponent("Matt Camik", known), "Matt Canik")
+        self.assertEqual(resolve_known_opponent("Completely New Person", known), "Completely New Person")
 
 
 if __name__ == "__main__":
