@@ -30,10 +30,14 @@ Reconstruct a `.gcg` file directly from an extracted (or manually corrected) JSO
 PYTHONPATH=src python3 -m scrabble_analysis.cli reconstruct ./out/extracted_json/page_002.json --out ./out
 ```
 
-Analyze a `.gcg` game with Macondo and generate a coaching report:
+Analyze a `.gcg` game with Macondo, generate a side-by-side Markdown coaching report, and optionally embed per-turn and end-of-game `#note` annotations directly into the `.gcg` file (preserving any existing manual `#note` lines, ready for Cross-Tables upload):
 
 ```bash
-PYTHONPATH=src python3 -m scrabble_analysis.cli analyze path/to/game.gcg --player MikeThelen --out ./report.md
+PYTHONPATH=src python3 -m scrabble_analysis.cli analyze path/to/game.gcg \
+  --player MikeThelen \
+  --out path/to/game.md \
+  --annotate-gcg \
+  --tag "Macondo + Gemini"
 ```
 
 ## Running Tests

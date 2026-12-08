@@ -13,11 +13,13 @@ from scrabble_analysis.analyze import (
     parse_macondo_json,
 )
 from scrabble_analysis.coach import (
+    CoachingNarrative,
+    annotate_gcg_with_analysis,
     generate_coaching_report,
     render_deterministic_summary,
 )
 from scrabble_analysis.extract import parse_clock_seconds
-from scrabble_analysis.gcg import parse_gcg
+from scrabble_analysis.gcg import parse_gcg, replay_game, write_gcg
 
 SAMPLE_MACONDO_JSON = {
     "turns": [
@@ -240,6 +242,44 @@ class TestAnalyzeAndCoach(unittest.TestCase):
             clock_map = extract_clock_map_from_sheet_json(p)
         # Turn 1=FEG, 2=AIOLI, 3=PHT, 4=EYElIAD, 5=(challenge), 6=LIMITED.
         self.assertEqual(clock_map, {1: 1440, 3: 1320, 6: 1260})
+
+    def test_annotate_gcg_inline_and_end_notes_idempotent(self) -> None:
+        """Verify --annotate-gcg adds tagged per-turn and summary notes while keeping manual notes."""
+        game = parse_gcg(
+            "#lexicon CSW24\n"
+            "#player1 MikeThelen Mike Thelen\n"
+            "#player2 WillAnderson Will Anderson\n"
+            ">MikeThelen: EEFGIPT 8G FEG +14 14\n"
+            "#note Manual turn note.\n"
+            "\n"
+            "#note Manual end note.\n"
+        )
+        analysis = parse_macondo_json(SAMPLE_MACONDO_JSON, clock_by_turn={1: 1440})
+        coaching = CoachingNarrative(
+            high_level_summary="Solid test game.",
+            key_takeaways=("Keep balanced leaves.",),
+            clock_review="No time trouble.",
+            turn_notes={1: "8G GIFTEE scores 8 more and sheds duplicate Es."},
+        )
+        annotate_gcg_with_analysis(game, analysis, tag="Macondo + Gemini", coaching=coaching)
+        # Re-running annotation should be idempotent and preserve manual notes.
+        annotate_gcg_with_analysis(game, analysis, tag="Macondo + Gemini", coaching=coaching)
+
+        self.assertEqual(game.events[0].notes[0], "Manual turn note.")
+        self.assertTrue(
+            any("[Macondo + Gemini] Small mistake (-1.1% win%, -2.4 eq)" in n for n in game.events[0].notes)
+        )
+        self.assertTrue(
+            any("8G GIFTEE scores 8 more" in n for n in game.events[0].notes)
+        )
+        self.assertEqual(game.notes[0], "Manual end note.")
+        self.assertTrue(any("=== Game Summary ===" in n for n in game.notes))
+        self.assertTrue(any("=== Turn-by-Turn Engine Breakdown ===" in n for n in game.notes))
+
+        # Annotated .gcg must still parse and replay cleanly.
+        serialized = write_gcg(game)
+        reparsed = parse_gcg(serialized)
+        self.assertEqual(replay_game(reparsed).scores, {"MikeThelen": 14, "WillAnderson": 0})
 
 
 if __name__ == "__main__":

@@ -80,6 +80,28 @@ class TestGcgParserAndReplay(unittest.TestCase):
         result = replay_game(game)
         self.assertEqual(result.scores, {"Alice": 9, "Bob": 0})
 
+    def test_inline_per_turn_and_trailing_notes_roundtrip(self) -> None:
+        """Verify inline per-turn #note lines stay attached to their events across round-trips."""
+        text = (
+            "#lexicon CSW24\n"
+            "#player1 Alice Alice Example\n"
+            "#player2 Bob Bob Example\n"
+            ">Alice: EEFGIPT 8G FEG +14 14\n"
+            "#note Inline note on turn 1.\n"
+            ">Bob: AIOLI 7C AIOLI +13 13\n"
+            "\n"
+            "#note Trailing end-of-game summary.\n"
+        )
+        game = parse_gcg(text)
+        self.assertEqual(game.events[0].notes, ["Inline note on turn 1."])
+        self.assertEqual(game.events[1].notes, [])
+        self.assertEqual(game.notes, ["Trailing end-of-game summary."])
+
+        serialized = write_gcg(game)
+        reparsed = parse_gcg(serialized)
+        self.assertEqual(reparsed.events[0].notes, ["Inline note on turn 1."])
+        self.assertEqual(reparsed.notes, ["Trailing end-of-game summary."])
+
 
 if __name__ == "__main__":
     unittest.main()

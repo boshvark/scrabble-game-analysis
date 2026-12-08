@@ -407,6 +407,57 @@ class GeminiClient:
         except (KeyError, IndexError) as exc:
             raise RuntimeError(f"Unexpected Gemini API response structure: {body!r}") from exc
 
+    def generate_json_from_text(
+        self,
+        prompt: str,
+        response_schema: Dict[str, Any],
+        *,
+        temperature: float = 0.2,
+    ) -> Dict[str, Any]:
+        """Send a text prompt to Gemini and parse a structured JSON response."""
+        payload = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {
+                "temperature": temperature,
+                "responseMimeType": "application/json",
+                "responseSchema": response_schema,
+            },
+        }
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{self.model}:generateContent?key={self.api_key}"
+        )
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        body: Optional[Dict[str, Any]] = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                    break
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", errors="replace")
+                if exc.code in (429, 500, 503, 504) and attempt < self.max_retries:
+                    time.sleep(2 ** (attempt + 1))
+                    continue
+                raise RuntimeError(f"Gemini API HTTP {exc.code}: {detail}") from exc
+            except (urllib.error.URLError, TimeoutError, socket.timeout) as exc:
+                if attempt < self.max_retries:
+                    time.sleep(2 ** (attempt + 1))
+                    continue
+                raise RuntimeError(f"Gemini API network/timeout error: {exc}") from exc
+
+        assert body is not None
+        try:
+            text = body["candidates"][0]["content"]["parts"][0]["text"]
+            return json.loads(text)
+        except (KeyError, IndexError, json.JSONDecodeError) as exc:
+            raise RuntimeError(f"Unexpected Gemini API response structure: {body!r}") from exc
+
 
 def normalize_nick(name: str) -> str:
     """Convert a display name into a whitespace-free .gcg player nickname."""

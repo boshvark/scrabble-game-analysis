@@ -33,7 +33,7 @@ class EventKind(Enum):
 
 @dataclass
 class GcgEvent:
-    """A single event line from a .gcg file."""
+    """A single event line from a .gcg file, with optional inline #note lines."""
 
     player: str
     kind: EventKind
@@ -44,6 +44,7 @@ class GcgEvent:
     unplayed: Optional[str] = None
     score: int = 0
     cumulative: int = 0
+    notes: List[str] = field(default_factory=list)
 
     def format_line(self) -> str:
         """Serialize this event back into canonical .gcg line format."""
@@ -215,10 +216,18 @@ def parse_gcg(text: str) -> GcgGame:
     extra_headers: List[Tuple[str, str]] = []
     events: List[GcgEvent] = []
     notes: List[str] = []
+    pending_notes: List[str] = []
+    saw_blank_after_event = False
 
     for line_no, raw_line in enumerate(text.splitlines(), 1):
         line = raw_line.strip()
         if not line:
+            if events:
+                if pending_notes:
+                    # Flush inline notes before the blank-line separator onto the preceding event.
+                    events[-1].notes.extend(pending_notes)
+                    pending_notes.clear()
+                saw_blank_after_event = True
             continue
 
         if line.startswith("#"):
@@ -242,13 +251,24 @@ def parse_gcg(text: str) -> GcgGame:
                 player2_nick = p_parts[0]
                 player2_name = p_parts[1] if len(p_parts) > 1 else p_parts[0]
             elif key == "note":
-                notes.append(val)
+                if events and not saw_blank_after_event:
+                    pending_notes.append(val)
+                else:
+                    notes.append(val)
             else:
                 extra_headers.append((key, val))
         elif line.startswith(">"):
+            if pending_notes and events:
+                events[-1].notes.extend(pending_notes)
+                pending_notes.clear()
+            saw_blank_after_event = False
             events.append(_parse_event_line(line, line_no))
         else:
             raise ValueError(f"Line {line_no}: unexpected content: {line!r}")
+
+    # Trailing #note lines after the final event belong to the game-level notes block.
+    if pending_notes:
+        notes.extend(pending_notes)
 
     return GcgGame(
         player1_nick=player1_nick,
@@ -278,6 +298,9 @@ def write_gcg(game: GcgGame, include_notes: bool = True) -> str:
         lines.append(f"#{key} {val}" if val else f"#{key}")
     for event in game.events:
         lines.append(event.format_line())
+        if include_notes and event.notes:
+            for note in event.notes:
+                lines.append(f"#note {note}" if note else "#note ")
     if include_notes and game.notes:
         lines.append("")
         for note in game.notes:

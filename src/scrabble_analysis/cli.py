@@ -13,9 +13,13 @@ from scrabble_analysis.analyze import (
     parse_macondo_json,
     run_macondo_analysis,
 )
-from scrabble_analysis.coach import generate_coaching_report
+from scrabble_analysis.coach import (
+    annotate_gcg_with_analysis,
+    generate_structured_coaching,
+    render_coaching_markdown,
+)
 from scrabble_analysis.extract import DEFAULT_GEMINI_MODEL, GeminiClient
-from scrabble_analysis.gcg import parse_gcg, replay_game
+from scrabble_analysis.gcg import parse_gcg, replay_game, write_gcg
 from scrabble_analysis.pipeline import process_scoresheet_input, reconstruct_from_json
 
 
@@ -161,23 +165,34 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
             clock_by_turn=clock_map,
         )
 
-    client: Optional[GeminiClient] = None
+    coaching = None
     if not args.no_llm:
         client = GeminiClient(model=args.model)
+        coaching = generate_structured_coaching(
+            analysis,
+            client,
+            game=game,
+            focus_player=args.player,
+        )
 
-    report = generate_coaching_report(
+    report = render_coaching_markdown(
         analysis,
         game=game,
-        client=client,
-        focus_player=args.player,
+        coaching=coaching,
     )
+
+    if args.annotate_gcg:
+        tag = args.tag or ("Macondo" if args.no_llm else "Macondo + Gemini")
+        annotate_gcg_with_analysis(game, analysis, tag=tag, coaching=coaching)
+        gcg_path.write_text(write_gcg(game), encoding="utf-8")
+        print(f"Annotated {gcg_path} with [{tag}] #note directives")
 
     if args.out:
         out_path = Path(args.out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(report, encoding="utf-8")
         print(f"Wrote coaching report to {out_path}")
-    else:
+    elif not args.annotate_gcg:
         print(report)
     return 0
 
@@ -306,6 +321,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-llm",
         action="store_true",
         help="Output only the deterministic Macondo Markdown tables without calling Gemini.",
+    )
+    p_ana.add_argument(
+        "--annotate-gcg",
+        action="store_true",
+        help="Write inline per-turn and end-of-game #note annotations into the .gcg file.",
+    )
+    p_ana.add_argument(
+        "--tag",
+        help="Prefix tag for #note annotations (default: 'Macondo + Gemini', or 'Macondo' with --no-llm).",
     )
     p_ana.set_defaults(func=_cmd_analyze)
 
