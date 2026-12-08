@@ -28,6 +28,7 @@ from scrabble_analysis.extract import (
 from scrabble_analysis.gcg import GcgGame, write_gcg
 from scrabble_analysis.lexicon import load_lexicon
 from scrabble_analysis.pdf import prepare_input_images
+from scrabble_analysis.racks import check_rack_continuity, reconcile_game_racks
 from scrabble_analysis.solver import ReconstructResult, reconstruct_game
 
 
@@ -163,6 +164,14 @@ def _reconstruct_with_fallbacks(
         )
         last_result = res
         if res.success:
+            game = res.games[0]
+            # Auto-repair single-letter unplayed rack ambiguities using turn-to-turn continuity.
+            player_nick = normalize_nick(player_override or sheet.player_name or "Player")
+            rack_repairs = reconcile_game_racks(game, player=player_nick)
+            warnings.extend(rack_repairs)
+            remaining_rack_issues = check_rack_continuity(game, player=player_nick)
+            warnings.extend(remaining_rack_issues)
+
             if mode != attempts[0][0]:
                 warnings.append(
                     f"Fell back to {mode} reconstruction because stricter board-grid constraints failed."
@@ -172,11 +181,9 @@ def _reconstruct_with_fallbacks(
                     "Multiple valid coordinate placements matched; verify ambiguous turns."
                 )
             if round_meta is not None:
-                game = res.games[0]
                 final_scores = {p1_nick: 0, p2_nick: 0}
                 for ev in game.events:
                     final_scores[ev.player] = ev.cumulative
-                player_nick = normalize_nick(player_override or sheet.player_name or "Player")
                 opp_nick = normalize_nick(opponent_override or sheet.opponent_name or "Opponent")
                 if (
                     final_scores.get(player_nick) != round_meta.player_score
