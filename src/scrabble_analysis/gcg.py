@@ -115,10 +115,18 @@ def _parse_event_line(line: str, line_no: int) -> GcgEvent:
     score = int(tokens[-2])
     body = tokens[:-2]
 
-    # Handle end-of-game unplayed tile adjustments such as '(RRT) +6 535'.
+    # Handle rackless parenthesized events such as '(challenge)', '(time)', or '(RRT) +6 535'.
     if len(body) == 1 and body[0].startswith("(") and body[0].endswith(")"):
         inner = body[0][1:-1]
-        if inner == "time":
+        if inner == "challenge":
+            return GcgEvent(
+                player=player,
+                kind=EventKind.CHALLENGE_BONUS,
+                rack="",
+                score=score,
+                cumulative=cumulative,
+            )
+        if inner in ("time", "overtime"):
             return GcgEvent(
                 player=player,
                 kind=EventKind.TIME_PENALTY,

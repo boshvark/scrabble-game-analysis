@@ -64,6 +64,22 @@ class TestGcgParserAndReplay(unittest.TestCase):
         with self.assertRaises(ReplayError):
             replay_game(game)
 
+    def test_parse_rackless_challenge_and_overtime(self) -> None:
+        """Verify rackless (challenge) and (overtime) lines parse and replay cleanly."""
+        text = (
+            "#lexicon CSW24\n"
+            "#player1 Alice Alice Example\n"
+            "#player2 Bob Bob Example\n"
+            ">Alice: EEFGIPT 8G FEG +14 14\n"
+            ">Alice:  (challenge) +5 19\n"
+            ">Alice:  (overtime) -10 9\n"
+        )
+        game = parse_gcg(text)
+        self.assertEqual(game.events[1].kind, EventKind.CHALLENGE_BONUS)
+        self.assertEqual(game.events[2].kind, EventKind.TIME_PENALTY)
+        result = replay_game(game)
+        self.assertEqual(result.scores, {"Alice": 9, "Bob": 0})
+
 
 if __name__ == "__main__":
     unittest.main()
