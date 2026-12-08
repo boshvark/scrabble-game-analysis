@@ -1,0 +1,246 @@
+"""Unit tests for Macondo JSON parsing, clock-time parsing, and coaching report rendering."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from scrabble_analysis.analyze import (
+    extract_clock_map_from_sheet_json,
+    format_clock_mmss,
+    parse_macondo_json,
+)
+from scrabble_analysis.coach import (
+    generate_coaching_report,
+    render_deterministic_summary,
+)
+from scrabble_analysis.extract import parse_clock_seconds
+from scrabble_analysis.gcg import parse_gcg
+
+SAMPLE_MACONDO_JSON = {
+    "turns": [
+        {
+            "turnNumber": 1,
+            "playerName": "MikeThelen",
+            "rack": "EEFGIPT",
+            "tilesInBag": 86,
+            "playedMove": "8G FEG",
+            "playedScore": 14,
+            "optimalMove": "8G GIFTEE",
+            "optimalScore": 22,
+            "winProbLoss": 0.011,
+            "mistakeSize": "SMALL",
+            "topSimPlays": [
+                {
+                    "moveDescription": "8G GIFTEE",
+                    "score": 22,
+                    "leave": "P",
+                    "winProb": 0.502,
+                    "equity": -20.77,
+                    "iterations": 5000,
+                },
+                {
+                    "moveDescription": "8G FEG",
+                    "score": 14,
+                    "leave": "EIPT",
+                    "winProb": 0.491,
+                    "equity": -23.13,
+                    "isPlayedMove": True,
+                    "iterations": 5000,
+                },
+            ],
+        },
+        {
+            "turnNumber": 22,
+            "playerName": "MikeThelen",
+            "rack": "IKLQRRS",
+            "phase": "PHASE_PREENDGAME",
+            "tilesInBag": 1,
+            "playedMove": "10C QI",
+            "playedScore": 27,
+            "optimalMove": "K8 R.SK",
+            "optimalScore": 22,
+            "spreadLoss": 5,
+            "mistakeSize": "SMALL",
+            "topPegPlays": [
+                {
+                    "moveDescription": "K8 R.SK",
+                    "score": 22,
+                    "leave": "ILQR",
+                    "avgSpread": -61.625,
+                },
+                {
+                    "moveDescription": "10C QI",
+                    "score": 27,
+                    "leave": "KLRRS",
+                    "avgSpread": -66.25,
+                    "isPlayedMove": True,
+                },
+            ],
+        },
+        {
+            "turnNumber": 24,
+            "playerName": "MikeThelen",
+            "rack": "KLRRST",
+            "phase": "PHASE_ENDGAME",
+            "tilesInBag": 0,
+            "playedMove": "E10 S.LK",
+            "playedScore": 20,
+            "optimalMove": "E4 SK..",
+            "optimalScore": 24,
+            "spreadLoss": 2,
+            "mistakeSize": "SMALL",
+            "principalVariation": {
+                "moves": [
+                    {"moveDescription": "E4 SK..", "score": 24},
+                    {"moveDescription": "12L EATH", "score": 44},
+                ],
+                "finalSpread": -28,
+            },
+        },
+    ],
+    "playerSummaries": [
+        {
+            "playerName": "MikeThelen",
+            "turnsPlayed": 3,
+            "optimalMoves": 0,
+            "avgWinProbLoss": 0.011,
+            "smallMistakes": 3,
+            "mediumMistakes": 0,
+            "largeMistakes": 0,
+            "mistakeIndex": 0.6,
+            "estimatedElo": 1750,
+            "availableBingos": 0,
+        }
+    ],
+    "analyzerVersion": "v0.13.1",
+}
+
+
+class TestAnalyzeAndCoach(unittest.TestCase):
+    """Verify clock parsing, Macondo JSON parsing, and Markdown report generation."""
+
+    def test_parse_clock_seconds(self) -> None:
+        """Verify handwritten Scrabble clock notations parse into exact seconds."""
+        self.assertEqual(parse_clock_seconds("24.-"), 1440)
+        self.assertEqual(parse_clock_seconds("18-"), 1080)
+        self.assertEqual(parse_clock_seconds("2.55"), 175)
+        self.assertEqual(parse_clock_seconds("1:03"), 63)
+        self.assertEqual(parse_clock_seconds("0.10"), 10)
+        self.assertEqual(parse_clock_seconds("-0:30"), -30)
+        self.assertIsNone(parse_clock_seconds(None))
+        self.assertIsNone(parse_clock_seconds(""))
+        self.assertEqual(format_clock_mmss(175), "2:55")
+        self.assertEqual(format_clock_mmss(-30), "-0:30")
+
+    def test_parse_macondo_json_with_clock_times_and_time_trouble(self) -> None:
+        """Verify Macondo JSON parsing across sim, PEG, and endgame phases with clock times."""
+        clock_map = {1: 1440, 22: 63, 24: 10}
+        analysis = parse_macondo_json(SAMPLE_MACONDO_JSON, clock_by_turn=clock_map)
+
+        self.assertEqual(len(analysis.turns), 3)
+        self.assertEqual(analysis.turns[0].phase, "Early")
+        self.assertFalse(analysis.turns[0].in_time_trouble)
+
+        self.assertEqual(analysis.turns[1].phase, "PEG")
+        self.assertTrue(analysis.turns[1].in_time_trouble)
+        self.assertEqual(analysis.turns[1].time_spent_seconds, 1377)
+
+        self.assertEqual(analysis.turns[2].phase, "Endgame")
+        self.assertTrue(analysis.turns[2].in_time_trouble)
+        self.assertEqual(analysis.turns[2].time_spent_seconds, 53)
+        self.assertEqual(analysis.turns[2].endgame_pv, ("E4 SK.. (+24)", "12L EATH (+44)"))
+
+        summary = analysis.summary_for("MikeThelen")
+        self.assertIsNotNone(summary)
+        assert summary is not None
+        self.assertEqual(summary.estimated_elo, 1750)
+        self.assertAlmostEqual(summary.mistake_index, 0.6)
+
+    def test_render_deterministic_markdown_report(self) -> None:
+        """Verify deterministic Markdown tables include leaves, losses, and clock badges."""
+        game = parse_gcg(
+            "#lexicon CSW24\n"
+            "#player1 MikeThelen Mike Thelen\n"
+            "#player2 WillAnderson Will Anderson\n"
+            ">MikeThelen: EEFGIPT 8G FEG +14 14\n"
+        )
+        analysis = parse_macondo_json(SAMPLE_MACONDO_JSON, clock_by_turn={1: 1440, 22: 63, 24: 10})
+        md = render_deterministic_summary(analysis, game=game)
+        self.assertIn("Mike Thelen vs. Will Anderson", md)
+        self.assertIn("`8G GIFTEE` (22, lv `P`)", md)
+        self.assertIn("⏱️ 1:03", md)
+        self.assertIn("⏱️ 0:10", md)
+
+        # Calling generate_coaching_report with client=None returns deterministic Markdown.
+        self.assertEqual(generate_coaching_report(analysis, game=game, client=None), md)
+
+    def test_extract_clock_map_from_sheet_json(self) -> None:
+        """Verify clock times map to 1-based .gcg turn numbers accounting for +5 challenges."""
+        raw = {
+            "went_first": True,
+            "player_name": "Mike Thelen",
+            "opponent_name": "Will Anderson",
+            "rows": [
+                {
+                    "row_number": 1,
+                    "player_move": {
+                        "action": "play",
+                        "rack": "EEFGIPT",
+                        "word": "FEG",
+                        "score": 14,
+                        "cumulative": 14,
+                        "clock_remaining": "24.-",
+                    },
+                    "opponent_move": {
+                        "action": "play",
+                        "word": "AIOLI",
+                        "score": 13,
+                        "cumulative": 13,
+                    },
+                },
+                {
+                    "row_number": 2,
+                    "player_move": {
+                        "action": "play",
+                        "rack": "DHMPEIT",
+                        "word": "PHT",
+                        "score": 26,
+                        "cumulative": 40,
+                        "clock_remaining": "22.-",
+                    },
+                    "opponent_move": {
+                        "action": "play",
+                        "word": "EYElIAD",
+                        "score": 87,
+                        "challenge_bonus": 5,
+                        "cumulative": 105,
+                    },
+                },
+                {
+                    "row_number": 3,
+                    "player_move": {
+                        "action": "play",
+                        "rack": "LITDEIM",
+                        "word": "LIMITED",
+                        "score": 68,
+                        "cumulative": 108,
+                        "clock_remaining": "21.-",
+                    },
+                    "opponent_move": None,
+                },
+            ],
+            "board_grid_status": "empty",
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p = Path(tmpdir) / "sheet.json"
+            p.write_text(json.dumps(raw), encoding="utf-8")
+            clock_map = extract_clock_map_from_sheet_json(p)
+        # Turn 1=FEG, 2=AIOLI, 3=PHT, 4=EYElIAD, 5=(challenge), 6=LIMITED.
+        self.assertEqual(clock_map, {1: 1440, 3: 1320, 6: 1260})
+
+
+if __name__ == "__main__":
+    unittest.main()

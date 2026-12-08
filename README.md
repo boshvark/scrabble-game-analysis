@@ -7,7 +7,7 @@ An end-to-end Scrabble game analysis pipeline that converts scoresheet photograp
 1. **Core rules & `.gcg` engine (`board.py`, `gcg.py`):** Standard 15x15 Scrabble board, tile bag, exact scoring (including cross-words, blanks, and bingos), `.gcg` parsing/serialization, and deterministic game replay validation.
 2. **Coordinate reconstruction solver (`solver.py`):** Reconstructs board coordinates from coordinate-less scoresheet move lists using exact score, rack, play-through, and optional board-grid constraints.
 3. **Visual extraction (`pdf.py`, `extract.py`, `pipeline.py`, `cli.py`):** Splits scoresheet PDFs/images, classifies tournament scorecards vs. game sheets, uses the Gemini API for structured JSON transcription, and feeds results into the coordinate solver with board-grid fallbacks.
-4. **Engine analysis & coaching (planned):** Runs Macondo/MAGPIE on validated `.gcg` files and synthesizes human-readable coaching reports.
+4. **Engine analysis & coaching (`analyze.py`, `coach.py`):** Runs Macondo's built-in game analyzer (sim, EarlyPE, PEG, Endgame) on validated `.gcg` files, attaches optional scoresheet clock times for time-trouble tracking, and synthesizes turn-by-turn and high-level coaching reports via Gemini.
 
 ## Usage
 
@@ -28,6 +28,12 @@ Reconstruct a `.gcg` file directly from an extracted (or manually corrected) JSO
 
 ```bash
 PYTHONPATH=src python3 -m scrabble_analysis.cli reconstruct ./out/extracted_json/page_002.json --out ./out
+```
+
+Analyze a `.gcg` game with Macondo and generate a coaching report:
+
+```bash
+PYTHONPATH=src python3 -m scrabble_analysis.cli analyze path/to/game.gcg --player MikeThelen --out ./report.md
 ```
 
 ## Running Tests

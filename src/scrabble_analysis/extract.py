@@ -48,7 +48,8 @@ What to extract:
 2. Move table:
    - Contains columns for the player (Rack, Play, Score), a center turn-number column (which may have a header like "86" and handwritten bag counts alongside row numbers—ignore bag counts), and the opponent (Score, Play).
    - If the player went 2nd, Row 1 of the player's column may be blank or marked with an "X" because the opponent played first on Row 1, with the player's first turn on Row 2.
-   - IGNORE remaining clock times written in or near the Play or Score boxes (such as "24.-", "18.-", "2.55", "0.10") and IGNORE scratchpad notes, anagram attempts, or tile-tracking grids anywhere on the page.
+   - IGNORE scratchpad notes, anagram attempts, or tile-tracking grids anywhere on the page.
+   - Clock time: if a remaining clock time is written in or near the Play box (such as "24.-", "18.-", "2.55", "1.03", "0.10"), record it in clock_remaining (null if absent), and NEVER include digits or clock times inside word, score, or cumulative.
    - Rack column: transcribe all letters and "?" blanks in the rack, stripping any optional dot or space separating newly drawn tiles from kept tiles (for example, "DHM·PEIT" or "DHMPEIT" -> "DHMPEIT").
    - Play column:
      - Circled letters represent BLANKS: write circled letters in LOWERCASE and all natural tiles in UPPERCASE (for example, "EYElIAD", "DELAPsE", "VAGUEsT").
@@ -128,6 +129,7 @@ _SIDE_MOVE_SCHEMA: Dict[str, Any] = {
         "cumulative": {"type": "INTEGER", "nullable": True},
         "challenge_bonus": {"type": "INTEGER"},
         "is_phony_withdrawn": {"type": "BOOLEAN"},
+        "clock_remaining": {"type": "STRING", "nullable": True},
     },
     "required": ["action", "score"],
 }
@@ -224,6 +226,7 @@ class ExtractedSideMove:
     cumulative: Optional[int] = None
     challenge_bonus: int = 0
     is_phony_withdrawn: bool = False
+    clock_remaining: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -358,11 +361,86 @@ class GeminiClient:
         except (KeyError, IndexError, json.JSONDecodeError) as exc:
             raise RuntimeError(f"Unexpected Gemini API response structure: {body!r}") from exc
 
+    def generate_text(
+        self,
+        prompt: str,
+        *,
+        temperature: float = 0.2,
+    ) -> str:
+        """Send a text prompt to Gemini and return the generated Markdown or text response."""
+        payload = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": temperature},
+        }
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{self.model}:generateContent?key={self.api_key}"
+        )
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        body: Optional[Dict[str, Any]] = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                    break
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", errors="replace")
+                if exc.code in (429, 500, 503, 504) and attempt < self.max_retries:
+                    time.sleep(2 ** (attempt + 1))
+                    continue
+                raise RuntimeError(f"Gemini API HTTP {exc.code}: {detail}") from exc
+            except (urllib.error.URLError, TimeoutError, socket.timeout) as exc:
+                if attempt < self.max_retries:
+                    time.sleep(2 ** (attempt + 1))
+                    continue
+                raise RuntimeError(f"Gemini API network/timeout error: {exc}") from exc
+
+        assert body is not None
+        try:
+            return str(body["candidates"][0]["content"]["parts"][0]["text"]).strip()
+        except (KeyError, IndexError) as exc:
+            raise RuntimeError(f"Unexpected Gemini API response structure: {body!r}") from exc
+
 
 def normalize_nick(name: str) -> str:
     """Convert a display name into a whitespace-free .gcg player nickname."""
     cleaned = re.sub(r"[^A-Za-z0-9]", "", name)
     return cleaned or "Player"
+
+
+def parse_clock_seconds(raw: Optional[str]) -> Optional[int]:
+    """Parse a handwritten remaining clock time (e.g. '24.-', '2.55', '0:10') into seconds."""
+    if not raw:
+        return None
+    text = raw.strip().replace(" ", "")
+    if not text:
+        return None
+
+    negative = text.startswith("-")
+    if negative:
+        text = text[1:]
+
+    # Match minutes-only notation such as '24.-', '24-', or '18.'.
+    m_min_only = re.match(r"^(\d+)[.:-]*-?$", text)
+    if m_min_only and not re.search(r"[.:]\d", text):
+        secs = int(m_min_only.group(1)) * 60
+        return -secs if negative else secs
+
+    # Match minutes and seconds separated by ':' or '.', such as '2.55', '1:03', or '0.10'.
+    m_mmss = re.match(r"^(\d*)[.:](\d{1,2})\.?$", text)
+    if m_mmss:
+        mins = int(m_mmss.group(1)) if m_mmss.group(1) else 0
+        rem_secs = int(m_mmss.group(2))
+        if rem_secs < 60:
+            secs = mins * 60 + rem_secs
+            return -secs if negative else secs
+
+    return None
 
 
 def _clean_rack(rack: str) -> str:
@@ -411,6 +489,11 @@ def _parse_side_move(data: Optional[Dict[str, Any]]) -> Optional[ExtractedSideMo
         cumulative=int(data["cumulative"]) if data.get("cumulative") is not None else None,
         challenge_bonus=int(data.get("challenge_bonus", 0)),
         is_phony_withdrawn=bool(data.get("is_phony_withdrawn", False)),
+        clock_remaining=(
+            str(data["clock_remaining"]).strip()
+            if data.get("clock_remaining") is not None and str(data["clock_remaining"]).strip()
+            else None
+        ),
     )
 
 

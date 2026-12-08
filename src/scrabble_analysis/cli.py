@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 import sys
 from typing import List, Optional
 
-from scrabble_analysis.extract import DEFAULT_GEMINI_MODEL
+from scrabble_analysis.analyze import (
+    extract_clock_map_from_sheet_json,
+    parse_macondo_json,
+    run_macondo_analysis,
+)
+from scrabble_analysis.coach import generate_coaching_report
+from scrabble_analysis.extract import DEFAULT_GEMINI_MODEL, GeminiClient
 from scrabble_analysis.gcg import parse_gcg, replay_game
 from scrabble_analysis.pipeline import process_scoresheet_input, reconstruct_from_json
 
@@ -132,6 +139,49 @@ def _cmd_reconstruct(args: argparse.Namespace) -> int:
     return 1
 
 
+def _cmd_analyze(args: argparse.Namespace) -> int:
+    """Analyze a .gcg game with Macondo and generate a Markdown coaching report."""
+    gcg_path = Path(args.gcg_file)
+    game = parse_gcg(gcg_path.read_text(encoding="utf-8"))
+
+    clock_map = None
+    if args.sheet_json:
+        clock_map = extract_clock_map_from_sheet_json(Path(args.sheet_json))
+
+    if args.macondo_json:
+        raw_macondo = json.loads(Path(args.macondo_json).read_text(encoding="utf-8"))
+        analysis = parse_macondo_json(raw_macondo, clock_by_turn=clock_map)
+    else:
+        save_json = Path(args.save_macondo_json) if args.save_macondo_json else None
+        analysis = run_macondo_analysis(
+            gcg_path,
+            player=args.player,
+            macondo_bin=Path(args.macondo_bin) if args.macondo_bin else None,
+            output_json_path=save_json,
+            clock_by_turn=clock_map,
+        )
+
+    client: Optional[GeminiClient] = None
+    if not args.no_llm:
+        client = GeminiClient(model=args.model)
+
+    report = generate_coaching_report(
+        analysis,
+        game=game,
+        client=client,
+        focus_player=args.player,
+    )
+
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(report, encoding="utf-8")
+        print(f"Wrote coaching report to {out_path}")
+    else:
+        print(report)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Construct the top-level CLI argument parser."""
     parser = argparse.ArgumentParser(
@@ -217,6 +267,47 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional newline-delimited word list used to prune invalid cross-words.",
     )
     p_rec.set_defaults(func=_cmd_reconstruct)
+
+    p_ana = sub.add_parser(
+        "analyze",
+        help="Analyze a .gcg game with Macondo and generate a Markdown coaching report.",
+    )
+    p_ana.add_argument("gcg_file", help="Path to a .gcg file.")
+    p_ana.add_argument(
+        "--out",
+        help="Output Markdown report path (prints to stdout if omitted).",
+    )
+    p_ana.add_argument(
+        "--player",
+        help="Restrict Macondo analysis and coaching focus to one player's .gcg nickname.",
+    )
+    p_ana.add_argument(
+        "--sheet-json",
+        help="Optional extracted scoresheet JSON file to attach remaining clock times.",
+    )
+    p_ana.add_argument(
+        "--macondo-bin",
+        help="Path to the macondo binary (defaults to MACONDO_BIN, PATH, or ~/bin/macondo).",
+    )
+    p_ana.add_argument(
+        "--macondo-json",
+        help="Use a precomputed Macondo -json output file instead of re-running Macondo.",
+    )
+    p_ana.add_argument(
+        "--save-macondo-json",
+        help="Save raw Macondo analysis JSON to this path for caching or inspection.",
+    )
+    p_ana.add_argument(
+        "--model",
+        default=DEFAULT_GEMINI_MODEL,
+        help=f"Gemini model for coaching synthesis (default: {DEFAULT_GEMINI_MODEL}).",
+    )
+    p_ana.add_argument(
+        "--no-llm",
+        action="store_true",
+        help="Output only the deterministic Macondo Markdown tables without calling Gemini.",
+    )
+    p_ana.set_defaults(func=_cmd_analyze)
 
     return parser
 
