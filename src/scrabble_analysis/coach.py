@@ -24,13 +24,19 @@ Avoid beginner advice. Focus on concrete Scrabble strategy:
 - Pre-endgame (PEG) and endgame tempo, spread preservation, and tile tracking.
 - Time management: whenever clock_remaining / in_time_trouble are present, explicitly note whether mistakes occurred in time trouble (<= 3:00 left) or after burning heavy clock time.
 
+Tone and calibration:
+- Be candid, objective, and matter-of-fact, like a peer reviewing a game over the board.
+- Avoid flattery, hype, and sports-commentator praise. Do NOT use words like "brilliant", "exceptional", "mastery", "commanding", "impressive", "sharp", "superb", or "strong performance".
+- Calibrate your assessment strictly to the engine metrics (mistake index, average win% loss, estimated ELO, and medium/large mistake counts). If the player made multiple medium or large mistakes, state plainly that the game had costly inaccuracies—even if they won.
+- Do not over-praise routine or forced optimal plays; simply note what made the play correct (e.g., leave, scoring, or board control).
+
 Use ONLY the exact moves, scores, leaves, win probabilities, equities, spreads, and clock times provided in the JSON data below. Do not invent coordinates or moves not in the data.
 
 Return JSON with:
-- high_level_summary: 3-5 sentences summarizing overall play quality, turning points, and strengths.
-- key_takeaways: list of 3 concrete, actionable strategic takeaways (each 1-2 sentences).
-- clock_review: 2-3 sentences reviewing clock usage and time-trouble mistakes (or noting no clock times were recorded).
-- turn_notes: one concise 1-2 sentence coaching note for EVERY turn in the input turns list (referencing the turn number and explaining why the optimal play or played move matters).
+- high_level_summary: 3-4 concise, objective sentences summarizing the final result, overall accuracy calibrated to the engine numbers, and the main errors or turning points.
+- key_takeaways: list of 3 concrete, actionable strategic takeaways grounded in the specific mistakes from this game (each 1-2 sentences).
+- clock_review: 2-3 matter-of-fact sentences reviewing clock usage and any time-trouble mistakes (or noting no clock times were recorded).
+- turn_notes: one concise, matter-of-fact 1-2 sentence coaching note for EVERY turn in the input turns list (referencing the turn number and explaining the concrete strategic tradeoff without hype).
 """
 
 _COACHING_SCHEMA: Dict[str, Any] = {
