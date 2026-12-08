@@ -10,12 +10,17 @@ from typing import Iterable, List, Optional, Sequence
 from scrabble_analysis.extract import (
     DEFAULT_GEMINI_MODEL,
     ExtractedGameSheet,
+    ExtractedRow,
+    ExtractedSideMove,
     GeminiClient,
     TournamentScorecard,
     classify_page,
     extract_game_sheet,
     extract_scorecard,
     normalize_nick,
+    parse_game_sheet_json,
+    parse_scorecard_json,
+    repair_side_move,
     sheet_to_observed_turns,
 )
 from scrabble_analysis.gcg import GcgGame, write_gcg
@@ -70,6 +75,7 @@ def _reconstruct_with_fallbacks(
     sheet: ExtractedGameSheet,
     *,
     scorecard: Optional[TournamentScorecard] = None,
+    player_name: Optional[str] = None,
     default_lexicon: str = "NWL23",
     lexicon_words: Optional[Iterable[str]] = None,
     max_nodes: int = 50_000,
@@ -82,7 +88,10 @@ def _reconstruct_with_fallbacks(
         else None
     )
 
-    player_override = scorecard.player_name if scorecard and scorecard.player_name else None
+    player_override = (
+        player_name
+        or (scorecard.player_name if scorecard and scorecard.player_name else None)
+    )
     opponent_override = (
         round_meta.opponent_name if round_meta and round_meta.opponent_name else None
     )
@@ -93,32 +102,42 @@ def _reconstruct_with_fallbacks(
         p1_name,
         p2_nick,
         p2_name,
-        turns,
+        turns_known_blanks,
         final_board,
         board_complete,
     ) = sheet_to_observed_turns(
         sheet,
         player_name_override=player_override,
         opponent_name_override=opponent_override,
+        blanks_known=True,
+    )
+    _, _, _, _, turns_inferred_blanks, _, _ = sheet_to_observed_turns(
+        sheet,
+        player_name_override=player_override,
+        opponent_name_override=opponent_override,
+        blanks_known=False,
     )
 
-    # Attempt reconstruction from strictest board constraint to move-list-only fallback.
+    # Attempt reconstruction from strictest board constraint to move-list and blank-inference fallbacks.
     attempts = []
     if final_board is not None and board_complete:
-        attempts.append(("complete_board", final_board, True))
-        attempts.append(("partial_board", final_board, False))
+        attempts.append(("complete_board", final_board, True, turns_known_blanks))
+        attempts.append(("partial_board", final_board, False, turns_known_blanks))
     elif final_board is not None:
-        attempts.append(("partial_board", final_board, False))
-    attempts.append(("moves_only", None, False))
+        attempts.append(("partial_board", final_board, False, turns_known_blanks))
+    attempts.append(("moves_only", None, False, turns_known_blanks))
+    if final_board is not None:
+        attempts.append(("partial_board_infer_blanks", final_board, False, turns_inferred_blanks))
+    attempts.append(("moves_only_infer_blanks", None, False, turns_inferred_blanks))
 
     last_result: Optional[ReconstructResult] = None
-    for mode, board_arg, complete_arg in attempts:
+    for mode, board_arg, complete_arg, turns_arg in attempts:
         res = reconstruct_game(
             p1_nick,
             p1_name,
             p2_nick,
             p2_name,
-            turns,
+            turns_arg,
             lexicon_name=lexicon_name,
             lexicon_words=lexicon_words,
             final_board=board_arg,
@@ -157,12 +176,182 @@ def _reconstruct_with_fallbacks(
     return last_result, attempts[-1][0], warnings
 
 
+def _locate_turn_row(
+    sheet: ExtractedGameSheet,
+    failed_turn_index: int,
+) -> Optional[tuple[int, str, ExtractedSideMove]]:
+    """Map a solver turn index back to (row_number, side, ExtractedSideMove)."""
+    staggered_second = (
+        not sheet.went_first
+        and len(sheet.rows) > 0
+        and sheet.rows[0].player_move is None
+    )
+    turn_idx = 0
+    running = {"player": 0, "opponent": 0}
+    for row in sheet.rows:
+        order = (
+            (("player", row.player_move), ("opponent", row.opponent_move))
+            if (sheet.went_first or staggered_second)
+            else (("opponent", row.opponent_move), ("player", row.player_move))
+        )
+        for side, move in order:
+            if move is None:
+                continue
+            if turn_idx == failed_turn_index:
+                return row.row_number, side, move
+            turn_idx += 1
+            if move.action == "play":
+                bonus = move.challenge_bonus
+                if not move.is_phony_withdrawn and move.cumulative is not None:
+                    diff = move.cumulative - (running[side] + move.score)
+                    if diff == 5:
+                        bonus = 5
+                    elif diff == 0:
+                        bonus = 0
+                if move.is_phony_withdrawn:
+                    if turn_idx == failed_turn_index:
+                        return row.row_number, side, move
+                    turn_idx += 1
+                elif bonus:
+                    if turn_idx == failed_turn_index:
+                        return row.row_number, side, move
+                    turn_idx += 1
+                    running[side] += move.score + bonus
+                else:
+                    running[side] += move.score
+    return None
+
+
+def _patch_sheet_move(
+    sheet: ExtractedGameSheet,
+    row_number: int,
+    side: str,
+    new_move: ExtractedSideMove,
+) -> ExtractedGameSheet:
+    """Return a copy of sheet with a single row's player or opponent move replaced."""
+    new_rows = []
+    for row in sheet.rows:
+        if row.row_number == row_number:
+            if side == "player":
+                new_rows.append(
+                    ExtractedRow(
+                        row_number=row.row_number,
+                        player_move=new_move,
+                        opponent_move=row.opponent_move,
+                    )
+                )
+            else:
+                new_rows.append(
+                    ExtractedRow(
+                        row_number=row.row_number,
+                        player_move=row.player_move,
+                        opponent_move=new_move,
+                    )
+                )
+        else:
+            new_rows.append(row)
+    return ExtractedGameSheet(
+        went_first=sheet.went_first,
+        player_name=sheet.player_name,
+        opponent_name=sheet.opponent_name,
+        event=sheet.event,
+        round_number=sheet.round_number,
+        date=sheet.date,
+        lexicon=sheet.lexicon,
+        rows=tuple(new_rows),
+        unplayed_tiles=sheet.unplayed_tiles,
+        unplayed_bonus_to=sheet.unplayed_bonus_to,
+        unplayed_bonus_score=sheet.unplayed_bonus_score,
+        overtime_player=sheet.overtime_player,
+        overtime_opponent=sheet.overtime_opponent,
+        total_player=sheet.total_player,
+        total_opponent=sheet.total_opponent,
+        board_grid_status=sheet.board_grid_status,
+        board_grid=sheet.board_grid,
+        raw_json=sheet.raw_json,
+    )
+
+
+def reconstruct_from_json(
+    sheet_json_path: Path,
+    output_path: Path,
+    *,
+    scorecard_json_path: Optional[Path] = None,
+    player_name: Optional[str] = None,
+    default_lexicon: str = "NWL23",
+    lexicon_words: Optional[Iterable[str]] = None,
+) -> PageConversionResult:
+    """Reconstruct a .gcg file directly from an extracted scoresheet JSON file."""
+    sheet_json_path = Path(sheet_json_path)
+    output_path = Path(output_path)
+
+    raw_sheet = json.loads(sheet_json_path.read_text(encoding="utf-8"))
+    sheet = parse_game_sheet_json(raw_sheet)
+
+    scorecard: Optional[TournamentScorecard] = None
+    resolved_scorecard = scorecard_json_path
+    if resolved_scorecard is None:
+        # Auto-discover a sibling scorecard JSON file when only one exists alongside the sheet.
+        candidates = sorted(sheet_json_path.parent.glob("*_scorecard.json"))
+        if len(candidates) == 1:
+            resolved_scorecard = candidates[0]
+    if resolved_scorecard is not None:
+        raw_sc = json.loads(Path(resolved_scorecard).read_text(encoding="utf-8"))
+        scorecard = parse_scorecard_json(raw_sc)
+
+    recon, mode, warnings = _reconstruct_with_fallbacks(
+        sheet,
+        scorecard=scorecard,
+        player_name=player_name,
+        default_lexicon=default_lexicon,
+        lexicon_words=lexicon_words,
+    )
+
+    gcg_path: Optional[Path] = None
+    game: Optional[GcgGame] = None
+    if recon.success:
+        game = recon.games[0]
+        if output_path.suffix.lower() == ".gcg":
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            gcg_path = output_path
+        else:
+            output_path.mkdir(parents=True, exist_ok=True)
+            round_tag = (
+                f"round_{sheet.round_number:02d}"
+                if sheet.round_number
+                else sheet_json_path.stem
+            )
+            gcg_path = output_path / f"{round_tag}_{game.player1_nick}_vs_{game.player2_nick}.gcg"
+        gcg_path.write_text(write_gcg(game), encoding="utf-8")
+    elif recon.failed_turn_index is not None:
+        located = _locate_turn_row(sheet, recon.failed_turn_index)
+        if located is not None:
+            row_num, side, bad_move = located
+            warnings.append(
+                f"Failed near Row {row_num} ({side}): word={bad_move.word!r}, "
+                f"rack={bad_move.rack!r}, score={bad_move.score}, cumulative={bad_move.cumulative}."
+            )
+
+    return PageConversionResult(
+        page_image=sheet_json_path,
+        page_type="game_scoresheet",
+        round_number=sheet.round_number,
+        gcg_path=gcg_path,
+        json_path=sheet_json_path,
+        game=game,
+        reconstruction=recon,
+        solver_mode=mode,
+        warnings=warnings,
+    )
+
+
 def process_scoresheet_input(
     input_path: Path,
     output_dir: Path,
     *,
     api_key: Optional[str] = None,
     model: str = DEFAULT_GEMINI_MODEL,
+    player_name: Optional[str] = None,
     default_lexicon: str = "NWL23",
     lexicon_words: Optional[Iterable[str]] = None,
     dpi: int = 150,
@@ -229,9 +418,42 @@ def process_scoresheet_input(
         recon, mode, warnings = _reconstruct_with_fallbacks(
             sheet,
             scorecard=result.scorecard,
+            player_name=player_name,
             default_lexicon=default_lexicon,
             lexicon_words=lexicon_words,
         )
+
+        # Run targeted single-turn Gemini repair when deterministic validation pins an OCR error.
+        for _ in range(3):
+            if recon.success or recon.failed_turn_index is None:
+                break
+            located = _locate_turn_row(sheet, recon.failed_turn_index)
+            if located is None:
+                break
+            row_num, side, bad_move = located
+            reason = "; ".join(recon.diagnostics) or "Placement did not match board or rack."
+            repaired = repair_side_move(
+                img_path,
+                client,
+                row_number=row_num,
+                side=side,
+                current_move=bad_move,
+                reason=reason,
+            )
+            if repaired == bad_move:
+                break
+            sheet = _patch_sheet_move(sheet, row_num, side, repaired)
+            warnings.append(
+                f"Auto-repaired Row {row_num} ({side}): {bad_move.word!r} -> {repaired.word!r}."
+            )
+            recon, mode, new_warnings = _reconstruct_with_fallbacks(
+                sheet,
+                scorecard=result.scorecard,
+                player_name=player_name,
+                default_lexicon=default_lexicon,
+                lexicon_words=lexicon_words,
+            )
+            warnings.extend(new_warnings)
 
         gcg_path: Optional[Path] = None
         game: Optional[GcgGame] = None

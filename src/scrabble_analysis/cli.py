@@ -9,7 +9,7 @@ from typing import List, Optional
 
 from scrabble_analysis.extract import DEFAULT_GEMINI_MODEL
 from scrabble_analysis.gcg import parse_gcg, replay_game
-from scrabble_analysis.pipeline import process_scoresheet_input
+from scrabble_analysis.pipeline import process_scoresheet_input, reconstruct_from_json
 
 
 def _parse_pages(raw: Optional[str]) -> Optional[List[int]]:
@@ -58,6 +58,7 @@ def _cmd_extract(args: argparse.Namespace) -> int:
         Path(args.input),
         Path(args.out),
         model=args.model,
+        player_name=args.player,
         default_lexicon=args.default_lexicon,
         lexicon_words=lexicon_words,
         dpi=args.dpi,
@@ -96,6 +97,41 @@ def _cmd_extract(args: argparse.Namespace) -> int:
     return 0 if failures == 0 else 1
 
 
+def _cmd_reconstruct(args: argparse.Namespace) -> int:
+    """Reconstruct a .gcg file from an already-extracted (or manually edited) JSON file."""
+    lexicon_words = None
+    if args.lexicon_file:
+        lexicon_words = Path(args.lexicon_file).read_text(encoding="utf-8").splitlines()
+
+    page = reconstruct_from_json(
+        Path(args.json_file),
+        Path(args.out),
+        scorecard_json_path=Path(args.scorecard) if args.scorecard else None,
+        player_name=args.player,
+        default_lexicon=args.default_lexicon,
+        lexicon_words=lexicon_words,
+    )
+
+    if page.gcg_path is not None:
+        print(
+            f"OK   {Path(args.json_file).name} -> {page.gcg_path} "
+            f"(mode={page.solver_mode})"
+        )
+        for warn in page.warnings:
+            print(f"     WARN: {warn}")
+        return 0
+
+    diag = (
+        "; ".join(page.reconstruction.diagnostics)
+        if page.reconstruction
+        else "unknown error"
+    )
+    print(f"FAIL {Path(args.json_file).name}: {diag}", file=sys.stderr)
+    for warn in page.warnings:
+        print(f"     HINT: {warn}", file=sys.stderr)
+    return 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Construct the top-level CLI argument parser."""
     parser = argparse.ArgumentParser(
@@ -124,6 +160,10 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"Gemini model name (default: {DEFAULT_GEMINI_MODEL}).",
     )
     p_ext.add_argument(
+        "--player",
+        help="Player full name (useful for scoresheets without a Player header field).",
+    )
+    p_ext.add_argument(
         "--default-lexicon",
         default="NWL23",
         help="Fallback lexicon when not indicated on the scoresheet (default: NWL23).",
@@ -148,6 +188,35 @@ def build_parser() -> argparse.ArgumentParser:
         help="Treat all input pages as game scoresheets without a classification call.",
     )
     p_ext.set_defaults(func=_cmd_extract)
+
+    p_rec = sub.add_parser(
+        "reconstruct",
+        help="Reconstruct a .gcg file from an extracted scoresheet JSON file without calling Gemini.",
+    )
+    p_rec.add_argument("json_file", help="Path to an extracted scoresheet JSON file.")
+    p_rec.add_argument(
+        "--out",
+        required=True,
+        help="Output .gcg file path or directory.",
+    )
+    p_rec.add_argument(
+        "--scorecard",
+        help="Optional tournament scorecard JSON file (auto-discovered if sibling *_scorecard.json exists).",
+    )
+    p_rec.add_argument(
+        "--player",
+        help="Player full name (useful for scoresheets without a Player header field).",
+    )
+    p_rec.add_argument(
+        "--default-lexicon",
+        default="NWL23",
+        help="Fallback lexicon when not indicated on the scoresheet (default: NWL23).",
+    )
+    p_rec.add_argument(
+        "--lexicon-file",
+        help="Optional newline-delimited word list used to prune invalid cross-words.",
+    )
+    p_rec.set_defaults(func=_cmd_reconstruct)
 
     return parser
 

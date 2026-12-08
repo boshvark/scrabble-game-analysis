@@ -37,15 +37,38 @@ for idx in 0..<doc.pageCount {
     }
     guard let page = doc.page(at: idx) else { continue }
     let bounds = page.bounds(for: .mediaBox)
-    let scale = CGFloat(dpi / 72.0)
-    let size = NSSize(width: bounds.width * scale, height: bounds.height * scale)
-    let img = page.thumbnail(of: size, for: .mediaBox)
-    if let tiff = img.tiffRepresentation,
-       let rep = NSBitmapImageRep(data: tiff),
-       let png = rep.representation(using: .png, properties: [:]) {
-        let filename = String(format: "page_%03d.png", pageNum)
+    let rawScale = CGFloat(dpi / 72.0)
+    let maxDim: CGFloat = 2000.0
+    let maxSide = max(bounds.width * rawScale, bounds.height * rawScale)
+    let scale = maxSide > maxDim ? rawScale * (maxDim / maxSide) : rawScale
+    let width = Int(bounds.width * scale)
+    let height = Int(bounds.height * scale)
+    guard let rep = NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: width,
+        pixelsHigh: height,
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .deviceRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0
+    ) else { continue }
+    NSGraphicsContext.saveGraphicsState()
+    if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+        NSGraphicsContext.current = ctx
+        NSColor.white.setFill()
+        NSRect(x: 0, y: 0, width: width, height: height).fill()
+        let cg = ctx.cgContext
+        cg.scaleBy(x: scale, y: scale)
+        page.draw(with: .mediaBox, to: cg)
+    }
+    NSGraphicsContext.restoreGraphicsState()
+    if let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.85]) {
+        let filename = String(format: "page_%03d.jpg", pageNum)
         let outURL = outDir.appendingPathComponent(filename)
-        try? png.write(to: outURL)
+        try? jpeg.write(to: outURL)
         print(outURL.path)
     }
 }

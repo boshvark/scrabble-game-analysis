@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+import tempfile
 import unittest
 
 from scrabble_analysis.extract import (
@@ -11,8 +14,12 @@ from scrabble_analysis.extract import (
     parse_scorecard_json,
     sheet_to_observed_turns,
 )
-from scrabble_analysis.gcg import EventKind
-from scrabble_analysis.pipeline import _infer_lexicon, _reconstruct_with_fallbacks
+from scrabble_analysis.gcg import EventKind, parse_gcg, replay_game
+from scrabble_analysis.pipeline import (
+    _infer_lexicon,
+    _reconstruct_with_fallbacks,
+    reconstruct_from_json,
+)
 
 
 class TestExtractAndPipeline(unittest.TestCase):
@@ -203,6 +210,129 @@ class TestExtractAndPipeline(unittest.TestCase):
         )
         self.assertEqual(_infer_lexicon(sheet, sc, "NWL23"), "CSW24")
         self.assertEqual(_infer_lexicon(sheet, None, "NWL23"), "NWL23")
+
+    def test_infer_challenge_bonus_mathematically_from_cumulative(self) -> None:
+        """Verify +5 challenge bonus is inferred when cumulative is 5 higher than expected."""
+        raw = {
+            "went_first": True,
+            "player_name": "",
+            "opponent_name": "Will Anderson",
+            "lexicon": "CSW24",
+            "rows": [
+                {
+                    "row_number": 1,
+                    "player_move": {
+                        "action": "play",
+                        "rack": "EEFGIPT",
+                        "word": "FEG",
+                        "score": 14,
+                        "cumulative": 14,
+                    },
+                    "opponent_move": {
+                        "action": "play",
+                        "word": "AIOLI",
+                        "score": 13,
+                        "cumulative": 13,
+                    },
+                },
+                {
+                    "row_number": 2,
+                    "player_move": {
+                        "action": "play",
+                        "rack": "EIPTDMH",
+                        "word": "PHT",
+                        "score": 26,
+                        "cumulative": 40,
+                    },
+                    "opponent_move": {
+                        "action": "play",
+                        "word": "EYElIAD",
+                        "score": 87,
+                        "challenge_bonus": 0,
+                        "cumulative": 105,
+                    },
+                },
+            ],
+            "board_grid_status": "empty",
+        }
+        sheet = parse_game_sheet_json(raw)
+        p1_nick, _, _, _, turns, _, _ = sheet_to_observed_turns(
+            sheet,
+            player_name_override="Mike Thelen",
+        )
+        self.assertEqual(p1_nick, "MikeThelen")
+        self.assertEqual(
+            [(t.player, t.kind, t.score, t.cumulative) for t in turns],
+            [
+                ("MikeThelen", EventKind.PLAY, 14, 14),
+                ("WillAnderson", EventKind.PLAY, 13, 13),
+                ("MikeThelen", EventKind.PLAY, 26, 40),
+                ("WillAnderson", EventKind.PLAY, 87, 100),
+                ("WillAnderson", EventKind.CHALLENGE_BONUS, 5, 105),
+            ],
+        )
+
+    def test_reconstruct_from_json_with_sibling_scorecard(self) -> None:
+        """Verify reconstruct_from_json auto-discovers a sibling scorecard and writes valid .gcg."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            scorecard_path = tmp / "page_001_scorecard.json"
+            scorecard_path.write_text(
+                json.dumps(
+                    {
+                        "event": "Lake George",
+                        "player_name": "Mike Thelen",
+                        "lexicon": "CSW24",
+                        "rounds": [
+                            {
+                                "round_number": 1,
+                                "went_first": True,
+                                "opponent_name": "Will Anderson",
+                                "player_score": 14,
+                                "opponent_score": 13,
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            sheet_path = tmp / "page_002.json"
+            sheet_path.write_text(
+                json.dumps(
+                    {
+                        "went_first": True,
+                        "player_name": "",
+                        "opponent_name": "Will Anderson",
+                        "round_number": 1,
+                        "rows": [
+                            {
+                                "row_number": 1,
+                                "player_move": {
+                                    "action": "play",
+                                    "rack": "EEFGIPT",
+                                    "word": "FEG",
+                                    "score": 14,
+                                    "cumulative": 14,
+                                },
+                                "opponent_move": {
+                                    "action": "play",
+                                    "word": "AIOLI",
+                                    "score": 13,
+                                    "cumulative": 13,
+                                },
+                            }
+                        ],
+                        "board_grid_status": "empty",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            out_gcg = tmp / "round_01.gcg"
+            page = reconstruct_from_json(sheet_path, out_gcg)
+            self.assertEqual(page.gcg_path, out_gcg)
+            self.assertTrue(out_gcg.exists())
+            replayed = replay_game(parse_gcg(out_gcg.read_text(encoding="utf-8")))
+            self.assertEqual(replayed.scores, {"MikeThelen": 14, "WillAnderson": 13})
 
 
 if __name__ == "__main__":

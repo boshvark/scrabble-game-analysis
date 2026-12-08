@@ -24,6 +24,12 @@ export GEMINI_API_KEY="your-key-here"
 PYTHONPATH=src python3 -m scrabble_analysis.cli extract path/to/tournament.pdf --out ./out --pages 1,2
 ```
 
+Reconstruct a `.gcg` file directly from an extracted (or manually corrected) JSON file without re-calling Gemini:
+
+```bash
+PYTHONPATH=src python3 -m scrabble_analysis.cli reconstruct ./out/extracted_json/page_002.json --out ./out
+```
+
 ## Running Tests
 
 ```bash

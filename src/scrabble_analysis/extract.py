@@ -9,6 +9,8 @@ import mimetypes
 import os
 from pathlib import Path
 import re
+import socket
+import time
 from typing import Any, Dict, List, Optional, Tuple
 import urllib.error
 import urllib.request
@@ -17,7 +19,7 @@ from scrabble_analysis.board import BOARD_SIZE, Board, rack_value
 from scrabble_analysis.gcg import EventKind
 from scrabble_analysis.solver import ObservedTurn
 
-DEFAULT_GEMINI_MODEL = "gemini-2.5-pro"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 _PAGE_CLASSIFY_PROMPT = """Classify this scanned page from a Scrabble tournament packet.
 Return JSON with:
@@ -35,32 +37,36 @@ Rules:
 """
 
 _GAME_SHEET_PROMPT = """Transcribe this handwritten Scrabble game scoresheet into structured JSON with extreme care.
+Scoresheet layouts vary across designs (for example, the 15x15 board grid may appear at the top left, bottom left, or elsewhere, and some fields may be omitted). Identify each section by its content and labels rather than assuming fixed page positions.
 
-Layout conventions on these scoresheets:
-1. Header:
-   - "1st" or "2nd" is circled at top left to show whether the player (left column) went first or second.
-   - Player name (may be initials like "MT"), Opponent name, Event, Round number, Date, and optional Lexicon (CSW/NWL).
-2. Turn table:
-   - Left side is the Player (Rack | Play | Score). Center column is row numbers 1..23. Right side is the Opponent (Score | Play).
-   - If the player went 2nd, Row 1 of the Player column has an X / blank because Opponent played first on Row 1, and Player's first play is on Row 2.
-   - IGNORE small clock times written next to scores (like "24.-", "18.-", "2.55", "0.10") and IGNORE scratchpad notes in the left margin!
-   - In the Rack column, a dot separating drawn and kept tiles (like "DHM·PEIT") should be concatenated into just the letters and "?" blanks (e.g. "DHMPEIT").
-   - In the Play column:
-     - Circled letters represent BLANKS: write circled letters in LOWERCASE and all natural tiles in UPPERCASE (e.g. "EYElIAD", "DELAPsE", "VAGUEsT").
+What to extract:
+1. Header metadata (if present):
+   - Whether the scoresheet owner ("player") went 1st or 2nd ("1st" or "2nd" circled or marked).
+   - Player name (may be initials like "MT", or omitted entirely on personal scoresheets—return "" if absent).
+   - Opponent name (strip any seed/rating suffix like "#1 (2152)" if convenient, or keep the name clearly).
+   - Event name, Round number, Date, and Lexicon (such as "CSW", "CSW24", "NWL", "NWL23"; return "" if not written).
+2. Move table:
+   - Contains columns for the player (Rack, Play, Score), a center turn-number column (which may have a header like "86" and handwritten bag counts alongside row numbers—ignore bag counts), and the opponent (Score, Play).
+   - If the player went 2nd, Row 1 of the player's column may be blank or marked with an "X" because the opponent played first on Row 1, with the player's first turn on Row 2.
+   - IGNORE remaining clock times written in or near the Play or Score boxes (such as "24.-", "18.-", "2.55", "0.10") and IGNORE scratchpad notes, anagram attempts, or tile-tracking grids anywhere on the page.
+   - Rack column: transcribe all letters and "?" blanks in the rack, stripping any optional dot or space separating newly drawn tiles from kept tiles (for example, "DHM·PEIT" or "DHMPEIT" -> "DHMPEIT").
+   - Play column:
+     - Circled letters represent BLANKS: write circled letters in LOWERCASE and all natural tiles in UPPERCASE (for example, "EYElIAD", "DELAPsE", "VAGUEsT").
      - Underlined letters represent play-through tiles already on the board: record their 0-based indices in playthrough_indices (empty list if none are underlined or unclear).
-     - Exchanges are written like "X-LIUOO" or "-III": set action="exchange", exchanged="LIUOO", score=0.
-     - Passes have action="pass", score=0.
-     - Crossed-out plays (challenged off as phony) have is_phony_withdrawn=true with the score that was crossed out!
-     - A "+5" circled next to a score is an unsuccessful challenge bonus: set challenge_bonus=5 (do NOT fold +5 into the play's base score; keep play score as the base play score, and cumulative as the post-bonus cumulative total!).
-   - In the Score column, each row usually has two numbers stacked: the turn score on top, and the running cumulative score below.
-3. End of game:
-   - "Unplayed": a "+N" in either player's score column is the unplayed-tile bonus awarded to the player who went out. Record unplayed_bonus_to ("player" or "opponent"), unplayed_bonus_score (integer), and unplayed_tiles (the leftover tiles written in the Rack column below the last play, e.g. "RRT").
-   - "Overtime": record any negative overtime penalty for player or opponent (0 if none).
-   - "Total Score": record total_player and total_opponent.
-4. Bottom-left 15x15 Board Grid:
-   - Rows are numbered 1..15 (top to bottom) and columns are labeled a..o (left to right).
-   - If the board grid is filled out (partially or completely), transcribe all 15 rows as 15-character strings where "." is an empty square, UPPERCASE A-Z is a natural tile, and lowercase a-z is a circled blank tile.
-   - Set board_grid_status to "complete" if the full game board is written in, "partial" if only some plays were written in, or "empty" if the grid is blank.
+     - Exchanges (such as "X-LIUOO" or "-III"): set action="exchange", exchanged="LIUOO", score=0.
+     - Passes: set action="pass", score=0.
+     - Crossed-out plays (challenged off as phony): set is_phony_withdrawn=true with the crossed-out turn score.
+   - Score column:
+     - Each row typically records the turn score (top) and running cumulative score (bottom), often separated by a printed horizontal line.
+     - Unsuccessful +5 challenges may be denoted EITHER by "+5" written/circled next to the score OR by circling the turn score itself and adding 5 to the cumulative total. In either case, keep score as the base play score, set challenge_bonus=5, and keep cumulative as the post-bonus cumulative total.
+3. End of game (Overtime, Unplayed, Total Score):
+   - Unplayed: a "+N" in either player's score column is the unplayed-tile bonus awarded to the player who went out. Record unplayed_bonus_to ("player" or "opponent"), unplayed_bonus_score (integer), and unplayed_tiles (the leftover tiles written in the Rack column after the last play, such as "RRT").
+   - Overtime: ONLY record a negative overtime penalty if a number is written on the "Overtime" row itself (0 if the Overtime row is blank; IGNORE any game spread like "-85" or "+31" written below "Total Score").
+   - Total Score: record total_player and total_opponent.
+4. Optional 15x15 Board Grid (may be located anywhere on the page, with or without printed 1..15 / a..o labels):
+   - Rows are 1..15 from top to bottom and columns are A..O from left to right.
+   - If the board grid has tiles written in (partially or completely), transcribe all 15 rows as EXACTLY 15-character strings with NO spaces and NO parentheses: "." for an empty square, UPPERCASE A-Z for a natural tile, and lowercase a-z for a circled blank tile.
+   - Set board_grid_status to "complete" if the full final board is filled in, "partial" if only some plays are filled in, or "empty" if the grid is blank.
 """
 
 _CLASSIFY_SCHEMA: Dict[str, Any] = {
@@ -145,7 +151,7 @@ _GAME_SHEET_SCHEMA: Dict[str, Any] = {
                     "player_move": _SIDE_MOVE_SCHEMA,
                     "opponent_move": _SIDE_MOVE_SCHEMA,
                 },
-                "required": ["row_number"],
+                "required": ["row_number", "player_move", "opponent_move"],
             },
         },
         "unplayed_tiles": {"type": "STRING"},
@@ -261,6 +267,7 @@ class GeminiClient:
         api_key: Optional[str] = None,
         model: str = DEFAULT_GEMINI_MODEL,
         timeout_seconds: int = 180,
+        max_retries: int = 4,
     ) -> None:
         resolved_key = (
             api_key
@@ -274,18 +281,29 @@ class GeminiClient:
         self.api_key = resolved_key
         self.model = model
         self.timeout_seconds = timeout_seconds
+        self.max_retries = max_retries
 
     def generate_json_from_image(
         self,
         image_path: Path,
         prompt: str,
         response_schema: Dict[str, Any],
+        *,
+        thinking_level: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Send an image and prompt to Gemini and parse the structured JSON response."""
         image_bytes = Path(image_path).read_bytes()
         mime_type, _ = mimetypes.guess_type(str(image_path))
         if not mime_type:
             mime_type = "image/png"
+
+        gen_config: Dict[str, Any] = {
+            "temperature": 0.0,
+            "responseMimeType": "application/json",
+            "responseSchema": response_schema,
+        }
+        if thinking_level is not None:
+            gen_config["thinkingConfig"] = {"thinkingLevel": thinking_level}
 
         payload = {
             "contents": [
@@ -301,11 +319,7 @@ class GeminiClient:
                     ]
                 }
             ],
-            "generationConfig": {
-                "temperature": 0.0,
-                "responseMimeType": "application/json",
-                "responseSchema": response_schema,
-            },
+            "generationConfig": gen_config,
         }
 
         url = (
@@ -318,12 +332,25 @@ class GeminiClient:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"Gemini API HTTP {exc.code}: {detail}") from exc
+        body: Optional[Dict[str, Any]] = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                    break
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", errors="replace")
+                if exc.code in (429, 500, 503, 504) and attempt < self.max_retries:
+                    time.sleep(2 ** (attempt + 1))
+                    continue
+                raise RuntimeError(f"Gemini API HTTP {exc.code}: {detail}") from exc
+            except (urllib.error.URLError, TimeoutError, socket.timeout) as exc:
+                if attempt < self.max_retries:
+                    time.sleep(2 ** (attempt + 1))
+                    continue
+                raise RuntimeError(f"Gemini API network/timeout error: {exc}") from exc
+
+        assert body is not None
 
         try:
             text = body["candidates"][0]["content"]["parts"][0]["text"]
@@ -445,6 +472,35 @@ def extract_scorecard(image_path: Path, client: GeminiClient) -> TournamentScore
     return parse_scorecard_json(data)
 
 
+def repair_side_move(
+    image_path: Path,
+    client: GeminiClient,
+    *,
+    row_number: int,
+    side: str,
+    current_move: ExtractedSideMove,
+    reason: str,
+) -> ExtractedSideMove:
+    """Ask Gemini to re-inspect a single failed scoresheet row and return a corrected move."""
+    prompt = (
+        f"Our Scrabble rules validator could not fit Row {row_number} ({side} side) onto the board.\n"
+        f"Previous transcription: action={current_move.action!r}, rack={current_move.rack!r}, "
+        f"word={current_move.word!r}, score={current_move.score}, cumulative={current_move.cumulative}.\n"
+        f"Validator note: {reason}\n\n"
+        f"Re-inspect Row {row_number} ({side} side) VERY carefully in this scoresheet image, "
+        f"cross-checking the handwritten word against the rack letters and the 15x15 board grid if filled in. "
+        f"Common handwriting confusions include I/L/C, O/D/Q, U/V, and circled blank letters (lowercase). "
+        f"Return the corrected move JSON."
+    )
+    data = client.generate_json_from_image(
+        image_path,
+        prompt,
+        _SIDE_MOVE_SCHEMA,
+    )
+    repaired = _parse_side_move(data)
+    return repaired if repaired is not None else current_move
+
+
 def extract_game_sheet(image_path: Path, client: GeminiClient) -> ExtractedGameSheet:
     """Extract structured turn data and optional board grid from a game scoresheet image."""
     data = client.generate_json_from_image(
@@ -485,6 +541,7 @@ def sheet_to_observed_turns(
     player_name_override: Optional[str] = None,
     opponent_name_override: Optional[str] = None,
     use_playthrough_hints: bool = False,
+    blanks_known: bool = True,
 ) -> Tuple[str, str, str, str, List[ObservedTurn], Optional[Board], bool]:
     """Convert an ExtractedGameSheet into ordered solver inputs and optional Board."""
     player_full = player_name_override or sheet.player_name or "Player"
@@ -500,6 +557,7 @@ def sheet_to_observed_turns(
         p2_nick, p2_name = player_nick, player_full
 
     turns: List[ObservedTurn] = []
+    running_scores: Dict[str, int] = {player_nick: 0, opponent_nick: 0}
 
     def append_side(nick: str, move: Optional[ExtractedSideMove]) -> None:
         if move is None:
@@ -530,10 +588,19 @@ def sheet_to_observed_turns(
             )
             return
 
-        # For a standard play, separate any +5 challenge bonus into its own .gcg event.
+        # Reconcile +5 challenge bonus mathematically against running cumulative totals.
+        challenge_bonus = move.challenge_bonus
+        if not move.is_phony_withdrawn and move.cumulative is not None:
+            diff = move.cumulative - (running_scores[nick] + move.score)
+            if diff == 5:
+                challenge_bonus = 5
+            elif diff == 0:
+                challenge_bonus = 0
+
+        # Separate any +5 challenge bonus into its own .gcg event.
         play_cumulative = (
-            move.cumulative - move.challenge_bonus
-            if move.cumulative is not None and move.challenge_bonus
+            move.cumulative - challenge_bonus
+            if move.cumulative is not None and challenge_bonus
             else move.cumulative
         )
         pt_hints = (
@@ -550,6 +617,7 @@ def sheet_to_observed_turns(
                 score=move.score,
                 cumulative=None if move.is_phony_withdrawn else play_cumulative,
                 playthrough_indices=pt_hints,
+                blanks_known=blanks_known,
             )
         )
         if move.is_phony_withdrawn:
@@ -562,16 +630,19 @@ def sheet_to_observed_turns(
                     cumulative=move.cumulative,
                 )
             )
-        elif move.challenge_bonus:
+        elif challenge_bonus:
             turns.append(
                 ObservedTurn(
                     player=nick,
                     kind=EventKind.CHALLENGE_BONUS,
                     rack=move.rack,
-                    score=move.challenge_bonus,
+                    score=challenge_bonus,
                     cumulative=move.cumulative,
                 )
             )
+            running_scores[nick] += move.score + challenge_bonus
+        else:
+            running_scores[nick] += move.score
 
     # Handle both staggered (Row 1 Player empty) and aligned Row 1 layouts when going 2nd.
     staggered_second = (
