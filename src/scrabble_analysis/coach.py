@@ -557,17 +557,22 @@ def _is_summary_block_line(stripped: str) -> bool:
 
 
 def _strip_auto_notes(notes: List[str], tag: str) -> List[str]:
-    """Remove previously generated [tag] notes while preserving manual user notes."""
+    """Remove previously generated [tag] notes and summary blocks while preserving manual notes."""
     tag_prefix = f"[{tag}]"
     cleaned: List[str] = []
     skip_summary_block = False
     for line in notes:
         stripped = line.strip()
-        if stripped == tag_prefix:
+        if stripped == tag_prefix or stripped == "=== Game Summary ===":
+            # Remove any blank separator line immediately preceding the summary block.
+            while cleaned and not cleaned[-1].strip():
+                cleaned.pop()
             skip_summary_block = True
             continue
         if stripped.startswith(tag_prefix):
             if "=== Game Summary ===" in stripped:
+                while cleaned and not cleaned[-1].strip():
+                    cleaned.pop()
                 skip_summary_block = True
             continue
         if skip_summary_block:
@@ -581,14 +586,12 @@ def _strip_auto_notes(notes: List[str], tag: str) -> List[str]:
 def _build_end_summary_notes(
     analysis: GameAnalysis,
     *,
-    tag: str,
     coaching: Optional[CoachingNarrative] = None,
     boards: Optional[Dict[int, Board]] = None,
 ) -> List[str]:
-    """Format end-of-game #note lines with a single [tag] header followed by summary tables."""
+    """Format end-of-game #note lines with blank #note separators between sections."""
     has_clock = any(t.clock_remaining_seconds is not None for t in analysis.turns)
     lines: List[str] = [
-        f"[{tag}]",
         "=== Game Summary ===",
     ]
 
@@ -608,6 +611,7 @@ def _build_end_summary_notes(
                 f"{s.mistake_index:<8.2f} {elo:<7} {s.available_bingos}"
             )
 
+    lines.append("")
     lines.append("=== Turn-by-Turn Engine Breakdown ===")
     header = (
         f"{'Turn':<5} {'Player':<14} {'Rack':<8} {'Played':<16} "
@@ -635,10 +639,13 @@ def _build_end_summary_notes(
 
     if coaching is not None:
         if coaching.high_level_summary:
+            lines.append("")
             lines.append(f"Summary: {coaching.high_level_summary}")
         for idx, takeaway in enumerate(coaching.key_takeaways, 1):
+            lines.append("")
             lines.append(f"Takeaway {idx}: {takeaway}")
         if coaching.clock_review:
+            lines.append("")
             lines.append(f"Clock: {coaching.clock_review}")
 
     return lines
@@ -680,6 +687,9 @@ def annotate_gcg_with_analysis(
             ev.notes.append(f"[{tag}] {coaching.turn_notes[turn.turn_number]}")
 
     game.notes = _strip_auto_notes(game.notes, tag)
+    if game.notes and game.notes[-1].strip():
+        # Insert an empty #note separator before the game summary when prior manual notes exist.
+        game.notes.append("")
     game.notes.extend(
-        _build_end_summary_notes(analysis, tag=tag, coaching=coaching, boards=boards)
+        _build_end_summary_notes(analysis, coaching=coaching, boards=boards)
     )

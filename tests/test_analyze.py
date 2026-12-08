@@ -275,14 +275,19 @@ class TestAnalyzeAndCoach(unittest.TestCase):
             any("8G GIFTEE scores 8 more" in n for n in game.events[0].notes)
         )
         self.assertEqual(game.notes[0], "Manual end note.")
-        self.assertEqual(game.notes[1], "[Macondo + Gemini]")
+        self.assertEqual(game.notes[1], "")
         self.assertEqual(game.notes[2], "=== Game Summary ===")
-        self.assertTrue(any(n == "=== Turn-by-Turn Engine Breakdown ===" for n in game.notes))
-        # Ensure summary body lines are not redundantly prefixed with [Macondo + Gemini].
-        self.assertEqual(sum(1 for n in game.notes if n.startswith("[Macondo + Gemini]")), 1)
+        self.assertFalse(any(n.startswith("[Macondo + Gemini]") for n in game.notes))
+        turn_idx = game.notes.index("=== Turn-by-Turn Engine Breakdown ===")
+        self.assertEqual(game.notes[turn_idx - 1], "")
+        summary_idx = next(i for i, n in enumerate(game.notes) if n.startswith("Summary:"))
+        self.assertEqual(game.notes[summary_idx - 1], "")
+        takeaway_idx = next(i for i, n in enumerate(game.notes) if n.startswith("Takeaway 1:"))
+        self.assertEqual(game.notes[takeaway_idx - 1], "")
 
         # Annotated .gcg must still parse and replay cleanly.
         serialized = write_gcg(game)
+        self.assertIn("#note\n#note === Game Summary ===", serialized)
         reparsed = parse_gcg(serialized)
         self.assertEqual(replay_game(reparsed).scores, {"MikeThelen": 14, "WillAnderson": 0})
 

@@ -300,11 +300,11 @@ def write_gcg(game: GcgGame, include_notes: bool = True) -> str:
         lines.append(event.format_line())
         if include_notes and event.notes:
             for note in event.notes:
-                lines.append(f"#note {note}" if note else "#note ")
+                lines.append(f"#note {note}" if note else "#note")
     if include_notes and game.notes:
         lines.append("")
         for note in game.notes:
-            lines.append(f"#note {note}" if note else "#note ")
+            lines.append(f"#note {note}" if note else "#note")
     return "\n".join(lines) + "\n"
 
 
