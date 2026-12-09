@@ -144,6 +144,25 @@ def _parse_event_line(line: str, line_no: int) -> GcgEvent:
             cumulative=cumulative,
         )
 
+    # Handle rackless pass or exchange lines when opponent racks were not recorded.
+    if len(body) == 1 and body[0] == "-":
+        return GcgEvent(
+            player=player,
+            kind=EventKind.PASS,
+            rack="",
+            score=score,
+            cumulative=cumulative,
+        )
+    if len(body) == 1 and body[0].startswith("-") and len(body[0]) > 1:
+        return GcgEvent(
+            player=player,
+            kind=EventKind.EXCHANGE,
+            rack="",
+            exchanged=body[0][1:],
+            score=score,
+            cumulative=cumulative,
+        )
+
     if len(body) == 2:
         rack, action = body
         if action == "(challenge)":

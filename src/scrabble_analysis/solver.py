@@ -361,8 +361,13 @@ def reconstruct_game(
         max_nodes=max_nodes,
     )
 
-    # Trust a provided board grid over written scores when over-the-board scoring errors occurred.
-    if not result.success and final_board is not None and not allow_score_mismatch:
+    # Trust a complete final board grid over written scores when over-the-board scoring errors occurred.
+    if (
+        not result.success
+        and final_board is not None
+        and final_board_complete
+        and not allow_score_mismatch
+    ):
         board_auth = _reconstruct_pass(
             player1_nick,
             player1_name,
@@ -424,11 +429,16 @@ def _merge_rack_with_leave(observed_rack: str, prev_leave: str) -> str:
     """Complete a partial rack (< 7 tiles) by merging unplayed leave tiles from the prior turn."""
     if not observed_rack or not prev_leave or len(observed_rack) >= 7:
         return observed_rack
+    # If observed_rack already contains every tile of prev_leave (e.g. endgame rack), keep it as-is.
+    obs_counts = Counter(observed_rack)
+    leave_counts = Counter(prev_leave)
+    if all(obs_counts[ch] >= cnt for ch, cnt in leave_counts.items()):
+        return observed_rack
     if len(prev_leave) + len(observed_rack) <= 7:
         # Handle two-line racks where only the newly drawn tiles were transcribed.
         return sort_rack(prev_leave + observed_rack)
     # Handle partial overlap between kept leave tiles and transcribed rack tiles.
-    merged = Counter(prev_leave) | Counter(observed_rack)
+    merged = leave_counts | obs_counts
     if sum(merged.values()) <= 7:
         return sort_rack("".join(ch * n for ch, n in merged.items()))
     return observed_rack

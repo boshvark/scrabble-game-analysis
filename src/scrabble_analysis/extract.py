@@ -556,13 +556,23 @@ def _clean_word(word: str) -> str:
     return "".join(ch for ch in word if ch.isalpha())
 
 
+def _normalize_person_name(raw: str) -> str:
+    """Strip trailing player numbers like '(010)' and convert 'Last, First' to 'First Last'."""
+    cleaned = re.sub(r"\s*\(\d+\)\s*$", "", raw.strip()).strip()
+    if "," in cleaned:
+        parts = [p.strip() for p in cleaned.split(",", 1)]
+        if parts[0] and parts[1]:
+            return f"{parts[1]} {parts[0]}"
+    return cleaned
+
+
 def parse_scorecard_json(data: Dict[str, Any]) -> TournamentScorecard:
     """Parse structured JSON into a TournamentScorecard instance."""
     rounds = tuple(
         ScorecardRound(
             round_number=int(item["round_number"]),
             went_first=item.get("went_first"),
-            opponent_name=str(item["opponent_name"]).strip(),
+            opponent_name=_normalize_person_name(str(item["opponent_name"])),
             player_score=int(item["player_score"]),
             opponent_score=int(item["opponent_score"]),
         )
@@ -570,7 +580,7 @@ def parse_scorecard_json(data: Dict[str, Any]) -> TournamentScorecard:
     )
     return TournamentScorecard(
         event=str(data.get("event", "")).strip(),
-        player_name=str(data.get("player_name", "")).strip(),
+        player_name=_normalize_person_name(str(data.get("player_name", ""))),
         lexicon=str(data.get("lexicon", "")).strip(),
         rounds=rounds,
     )
