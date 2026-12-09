@@ -18,6 +18,7 @@ import urllib.request
 
 from scrabble_analysis.board import BOARD_SIZE, Board, rack_value
 from scrabble_analysis.gcg import EventKind
+from scrabble_analysis.pdf import crop_scoresheet_row_band
 from scrabble_analysis.solver import ObservedTurn
 
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
@@ -51,15 +52,15 @@ What to extract:
    - If the player went 2nd, Row 1 of the player's column may be blank or marked with an "X" because the opponent played first on Row 1, with the player's first turn on Row 2.
    - IGNORE scratchpad notes, anagram attempts, or tile-tracking grids anywhere on the page.
    - Clock time: if a remaining clock time is written in or near the Play box (such as "24.-", "18.-", "2.55", "1.03", "0.10"), record it in clock_remaining (null if absent), and NEVER include digits or clock times inside word, score, or cumulative.
-   - Rack column: transcribe all letters and "?" blanks in the rack, stripping any optional dot or space separating newly drawn tiles from kept tiles (for example, "DHM·PEIT" or "DHMPEIT" -> "DHMPEIT").
+   - Rack column: transcribe all letters and "?" blanks in the rack for that row, stripping any dot or space separating newly drawn tiles from kept tiles. IMPORTANT: players often write a single rack across TWO stacked lines inside ONE row's Rack box (kept leave tiles on the upper line, newly drawn tiles on the lower line). Put the upper line (or full single-line rack) in `rack` and put the lower drawn-tiles line in `rack_drawn` (empty string if single line). NEVER split a two-line rack across two consecutive rows and NEVER drop the upper leave line!
    - Play column:
      - Circled letters represent BLANKS: write circled letters in LOWERCASE and all natural tiles in UPPERCASE (for example, "EYElIAD", "DELAPsE", "VAGUEsT").
      - Underlined letters represent play-through tiles already on the board: record their 0-based indices in playthrough_indices (empty list if none are underlined or unclear).
      - Exchanges (such as "X-LIUOO" or "-III"): set action="exchange", exchanged="LIUOO", score=0.
      - Passes: set action="pass", score=0.
-     - Crossed-out plays (challenged off as phony): set is_phony_withdrawn=true with the crossed-out turn score.
+     - Crossed-out plays (challenged off as phony): when a word and its tentative score are crossed out and the previous cumulative score is repeated below it, set is_phony_withdrawn=true, score=0, and cumulative to the kept cumulative score.
    - Score column:
-     - Each row typically records the turn score (top) and running cumulative score (bottom), often separated by a printed horizontal line.
+     - Each row cell typically contains TWO stacked numbers inside the same row box: the turn score on top and the running cumulative total on the bottom (for example, Row 1 has "34", Row 2 has "76" above "110" -> Row 2 has score=76, cumulative=110; Row 3 has "40" above "150" -> Row 3 has score=40, cumulative=150). NEVER treat the top turn score as a cumulative score or shift cumulative scores down to the next row! Always double-check that prev_cumulative + score + challenge_bonus == cumulative for every row on both sides.
      - Unsuccessful +5 challenges may be denoted EITHER by "+5" written/circled next to the score OR by circling the turn score itself and adding 5 to the cumulative total. In either case, keep score as the base play score, set challenge_bonus=5, and keep cumulative as the post-bonus cumulative total.
 3. End of game (Overtime, Unplayed, Total Score):
    - Unplayed: a "+N" in either player's score column is the unplayed-tile bonus awarded to the player who went out. Record unplayed_bonus_to ("player" or "opponent"), unplayed_bonus_score (integer), and unplayed_tiles (the leftover tiles written in the Rack column after the last play, such as "RRT").
@@ -120,6 +121,7 @@ _SIDE_MOVE_SCHEMA: Dict[str, Any] = {
             "enum": ["play", "exchange", "pass"],
         },
         "rack": {"type": "STRING"},
+        "rack_drawn": {"type": "STRING"},
         "word": {"type": "STRING"},
         "playthrough_indices": {
             "type": "ARRAY",
@@ -544,8 +546,9 @@ def parse_clock_seconds(raw: Optional[str]) -> Optional[int]:
 
 
 def _clean_rack(rack: str) -> str:
-    """Strip separator dots and whitespace from a transcribed rack string."""
-    return "".join(ch for ch in rack.upper() if ch.isalpha() or ch == "?")
+    """Strip separator dots/whitespace and normalize unambiguous digit confusions in a rack."""
+    normalized = rack.upper().replace("0", "O").replace("1", "I")
+    return "".join(ch for ch in normalized if ch.isalpha() or ch == "?")
 
 
 def _clean_word(word: str) -> str:
@@ -579,9 +582,17 @@ def _parse_side_move(data: Optional[Dict[str, Any]]) -> Optional[ExtractedSideMo
         return None
     action = str(data.get("action", "play")).strip().lower()
     raw_pt = data.get("playthrough_indices") or []
+    base_rack = _clean_rack(str(data.get("rack", "")))
+    drawn_rack = _clean_rack(str(data.get("rack_drawn", "")))
+    # Only append rack_drawn when rack alone is not already a complete 7-tile rack.
+    combined_rack = (
+        base_rack + drawn_rack
+        if drawn_rack and len(base_rack) < 7 and len(base_rack) + len(drawn_rack) <= 7
+        else base_rack
+    )
     return ExtractedSideMove(
         action=action,
-        rack=_clean_rack(str(data.get("rack", ""))),
+        rack=combined_rack,
         word=_clean_word(str(data.get("word", ""))),
         playthrough_indices=tuple(int(i) for i in raw_pt),
         exchanged=_clean_rack(str(data.get("exchanged", ""))),
@@ -663,23 +674,40 @@ def repair_side_move(
     side: str,
     current_move: ExtractedSideMove,
     reason: str,
+    crop_band: bool = True,
 ) -> ExtractedSideMove:
-    """Ask Gemini to re-inspect a single failed scoresheet row and return a corrected move."""
+    """Ask Gemini to re-inspect a single failed scoresheet row (cropped when possible)."""
+    import tempfile
+
     prompt = (
         f"Our Scrabble rules validator could not fit Row {row_number} ({side} side) onto the board.\n"
         f"Previous transcription: action={current_move.action!r}, rack={current_move.rack!r}, "
-        f"word={current_move.word!r}, score={current_move.score}, cumulative={current_move.cumulative}.\n"
+        f"word={current_move.word!r}, score={current_move.score}, cumulative={current_move.cumulative}, "
+        f"is_phony_withdrawn={current_move.is_phony_withdrawn}.\n"
         f"Validator note: {reason}\n\n"
-        f"Re-inspect Row {row_number} ({side} side) VERY carefully in this scoresheet image, "
-        f"cross-checking the handwritten word against the rack letters and the 15x15 board grid if filled in. "
-        f"Common handwriting confusions include I/L/C, O/D/Q, U/V, and circled blank letters (lowercase). "
+        f"Re-inspect Row {row_number} ({side} side) VERY carefully in this image:\n"
+        f"- Check for CIRCLED letters (blanks) anywhere in the word, including at the start or end, and write them in lowercase.\n"
+        f"- ONLY set is_phony_withdrawn=true and score=0 if the word AND its tentative score are visibly CROSSED OUT with a line in the image; otherwise keep the real positive turn score!\n"
+        f"- If this is the player's side and the Rack cell has TWO stacked lines (kept leave on top, drawn tiles underneath), put the top line in `rack` and the bottom line in `rack_drawn`.\n"
+        f"- Check the stacked turn score (top) and cumulative total (bottom) inside the Row {row_number} Score box.\n"
+        f"- Watch for handwritten confusions like I/L/T, O/D/Q, U/V, N/H/M, and R/K/N.\n"
         f"Return the corrected move JSON."
     )
-    data = client.generate_json_from_image(
-        image_path,
-        prompt,
-        _SIDE_MOVE_SCHEMA,
-    )
+    with tempfile.TemporaryDirectory() as tmpdir:
+        target_img = (
+            crop_scoresheet_row_band(
+                image_path,
+                row_number,
+                Path(tmpdir) / f"row_{row_number:02d}_crop{image_path.suffix or '.jpg'}",
+            )
+            if crop_band
+            else image_path
+        )
+        data = client.generate_json_from_image(
+            target_img,
+            prompt,
+            _SIDE_MOVE_SCHEMA,
+        )
     repaired = _parse_side_move(data)
     return repaired if repaired is not None else current_move
 
@@ -770,6 +798,9 @@ def sheet_to_observed_turns(
                 )
             )
             return
+        if not move.word:
+            # Skip crossed-out Row 1 placeholders or empty play entries with no word.
+            return
 
         # Reconcile +5 challenge bonus mathematically against running cumulative totals.
         challenge_bonus = move.challenge_bonus
@@ -827,19 +858,31 @@ def sheet_to_observed_turns(
         else:
             running_scores[nick] += move.score
 
-    # Handle both staggered (Row 1 Player empty) and aligned Row 1 layouts when going 2nd.
+    # Handle both staggered (Row 1 Player empty, crossed out, or marked pass) and aligned Row 1 layouts when going 2nd.
+    def _is_staggered_row1_placeholder(move: Optional[ExtractedSideMove]) -> bool:
+        return (
+            move is None
+            or (move.action == "play" and not move.word)
+            or (move.action == "pass" and move.score == 0)
+        )
+
     staggered_second = (
         not sheet.went_first
         and len(sheet.rows) > 0
-        and sheet.rows[0].player_move is None
+        and _is_staggered_row1_placeholder(sheet.rows[0].player_move)
     )
     for row in sheet.rows:
+        p_move = (
+            None
+            if staggered_second and row.row_number == 1
+            else row.player_move
+        )
         if sheet.went_first or staggered_second:
-            append_side(player_nick, row.player_move)
+            append_side(player_nick, p_move)
             append_side(opponent_nick, row.opponent_move)
         else:
             append_side(opponent_nick, row.opponent_move)
-            append_side(player_nick, row.player_move)
+            append_side(player_nick, p_move)
 
     # Append end-of-game unplayed tile bonus when recorded.
     if sheet.unplayed_bonus_to in ("player", "opponent") and sheet.unplayed_tiles:

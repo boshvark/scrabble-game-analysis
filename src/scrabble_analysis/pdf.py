@@ -143,3 +143,66 @@ def prepare_input_images(
     if suffix in IMAGE_EXTENSIONS:
         return [input_path]
     raise ValueError(f"Unsupported input file type: {input_path.suffix!r}")
+
+
+def crop_scoresheet_row_band(
+    image_path: Path,
+    row_number: int,
+    out_path: Path,
+    *,
+    total_rows: int = 23,
+) -> Path:
+    """Crop a horizontal band around row_number from a scoresheet image using macOS sips."""
+    image_path = Path(image_path)
+    out_path = Path(out_path)
+    if shutil.which("sips") is None:
+        return image_path
+
+    try:
+        info = subprocess.run(
+            ["sips", "-g", "pixelWidth", "-g", "pixelHeight", str(image_path)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        width = 0
+        height = 0
+        for line in info.stdout.splitlines():
+            if "pixelWidth:" in line:
+                width = int(line.split(":", 1)[1].strip())
+            elif "pixelHeight:" in line:
+                height = int(line.split(":", 1)[1].strip())
+        if width <= 0 or height <= 0:
+            return image_path
+
+        # Estimate the move-table vertical span (14% to 94% of page height) with generous padding.
+        table_top = 0.14
+        table_bottom = 0.94
+        clamped_row = max(1, min(row_number, total_rows))
+        row_frac = table_top + ((clamped_row - 0.5) / float(total_rows)) * (table_bottom - table_top)
+        half_band = max(0.14, 4.5 / float(total_rows) * (table_bottom - table_top))
+        y0 = max(0, int((row_frac - half_band) * height))
+        y1 = min(height, int((row_frac + half_band) * height))
+        crop_h = max(100, y1 - y0)
+
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            [
+                "sips",
+                "--cropOffset",
+                str(y0),
+                "0",
+                "--cropToHeightWidth",
+                str(crop_h),
+                str(width),
+                str(image_path),
+                "--out",
+                str(out_path),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return out_path
+    except Exception:
+        return image_path

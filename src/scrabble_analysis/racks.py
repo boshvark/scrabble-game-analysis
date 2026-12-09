@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 from collections import Counter
-from typing import Dict, List, Optional, Sequence, Tuple
+from dataclasses import replace
+from typing import TYPE_CHECKING, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 from scrabble_analysis.board import LETTER_DISTRIBUTION, sort_rack
 from scrabble_analysis.gcg import EventKind, GcgGame, ReplayResult, replay_game
+
+if TYPE_CHECKING:
+    from scrabble_analysis.extract import ExtractedGameSheet, ExtractedRow, ExtractedSideMove
 
 # Common handwritten letter confusions grouped symmetrically for conservative disambiguation.
 _CONFUSION_PAIRS: Dict[str, Tuple[str, ...]] = {
@@ -229,3 +233,138 @@ def reconcile_game_racks(
             )
 
     return repairs
+
+
+def _word_rack_tiles(word: str) -> Counter[str]:
+    """Count the rack tiles required to form word (lowercase letters count as '?' blanks)."""
+    return Counter("?" if ch.islower() else ch.upper() for ch in word if ch.isalpha())
+
+
+def _repair_player_move_ocr(
+    move: "ExtractedSideMove",
+    *,
+    is_opening_play: bool,
+    lexicon: Optional[FrozenSet[str]],
+) -> Tuple["ExtractedSideMove", List[str]]:
+    """Apply conservative lexicon and rack OCR self-corrections to a single player move."""
+    if move.action != "play" or not move.word or not move.rack or move.is_phony_withdrawn:
+        return move, []
+
+    word = move.word
+    rack = move.rack
+    notes: List[str] = []
+
+    # 1. If word is not in lexicon and contradicts rack, check unique 1-letter confusable fixes.
+    if lexicon is not None and word.upper() not in lexicon:
+        missing = _word_rack_tiles(word) - Counter(rack)
+        if missing:
+            candidates: List[str] = []
+            for idx, ch in enumerate(word):
+                upper_ch = ch.upper()
+                for alt in _CONFUSION_PAIRS.get(upper_ch, ()):
+                    alt_ch = alt.lower() if ch.islower() else alt
+                    cand = word[:idx] + alt_ch + word[idx + 1 :]
+                    if cand.upper() not in lexicon:
+                        continue
+                    cand_missing = _word_rack_tiles(cand) - Counter(rack)
+                    if is_opening_play and sum(cand_missing.values()) > 0:
+                        continue
+                    if sum(cand_missing.values()) < sum(missing.values()):
+                        candidates.append(cand)
+            if len(candidates) == 1:
+                old_word = word
+                word = candidates[0]
+                notes.append(
+                    f"OCR word repair: {old_word!r} -> {word!r} (matched lexicon and rack {rack!r})."
+                )
+
+    # 2. On the opening play (empty board), every tile in word must come from rack.
+    if is_opening_play:
+        # Infer unmarked blanks when rack contains '?' and word has no lowercase blank letters.
+        if "?" in rack and word.isupper():
+            missing = Counter(word) - Counter(rack)
+            if 0 < sum(missing.values()) <= rack.count("?"):
+                to_blank = Counter(missing)
+                rebuilt: List[str] = []
+                for ch in word:
+                    if to_blank[ch] > 0:
+                        rebuilt.append(ch.lower())
+                        to_blank[ch] -= 1
+                    else:
+                        rebuilt.append(ch)
+                old_word = word
+                word = "".join(rebuilt)
+                notes.append(
+                    f"OCR blank inference on opening play: {old_word!r} -> {word!r} (rack {rack!r})."
+                )
+
+        # Repair a single dropped or misread letter on the opening rack.
+        missing_after = _word_rack_tiles(word) - Counter(rack)
+        if sum(missing_after.values()) == 1 and (lexicon is None or word.upper() in lexicon):
+            missing_ch = next(iter(missing_after.keys()))
+            if len(rack) == 6:
+                old_rack = rack
+                rack = sort_rack(rack + missing_ch)
+                notes.append(
+                    f"OCR opening rack completion: {old_rack!r} -> {rack!r} (added {missing_ch!r} for {word!r})."
+                )
+            elif len(rack) == 7:
+                spare = Counter(rack) - _word_rack_tiles(word)
+                partners = [p for p in _CONFUSION_PAIRS.get(missing_ch, ()) if spare[p] > 0]
+                if len(partners) == 1:
+                    bad_ch = partners[0]
+                    old_rack = rack
+                    counts = Counter(rack)
+                    counts[bad_ch] -= 1
+                    counts[missing_ch] += 1
+                    rack = sort_rack("".join(counts.elements()))
+                    notes.append(
+                        f"OCR opening rack repair: {old_rack!r} -> {rack!r} ({bad_ch!r}->{missing_ch!r} for {word!r})."
+                    )
+
+    if word != move.word or rack != move.rack:
+        return replace(move, word=word, rack=rack), notes
+    return move, notes
+
+
+def repair_sheet_ocr_with_lexicon(
+    sheet: "ExtractedGameSheet",
+    *,
+    lexicon: Optional[FrozenSet[str]] = None,
+) -> Tuple["ExtractedGameSheet", List[str]]:
+    """Run conservative pre-solve OCR self-corrections on an ExtractedGameSheet."""
+    notes: List[str] = []
+    new_rows: List["ExtractedRow"] = []
+    board_has_play = False
+
+    for row in sheet.rows:
+        p_move = row.player_move
+        o_move = row.opponent_move
+        if sheet.went_first:
+            if p_move is not None:
+                is_opening = not board_has_play
+                p_move, p_notes = _repair_player_move_ocr(
+                    p_move, is_opening_play=is_opening, lexicon=lexicon
+                )
+                notes.extend(f"Row {row.row_number}: {n}" for n in p_notes)
+                if p_move.action == "play" and p_move.word and not p_move.is_phony_withdrawn:
+                    board_has_play = True
+            if o_move is not None and o_move.action == "play" and o_move.word and not o_move.is_phony_withdrawn:
+                board_has_play = True
+        else:
+            if o_move is not None and o_move.action == "play" and o_move.word and not o_move.is_phony_withdrawn:
+                board_has_play = True
+            if p_move is not None:
+                is_opening = not board_has_play
+                p_move, p_notes = _repair_player_move_ocr(
+                    p_move, is_opening_play=is_opening, lexicon=lexicon
+                )
+                notes.extend(f"Row {row.row_number}: {n}" for n in p_notes)
+                if p_move.action == "play" and p_move.word and not p_move.is_phony_withdrawn:
+                    board_has_play = True
+
+        new_rows.append(replace(row, player_move=p_move, opponent_move=o_move))
+
+    if notes:
+        return replace(sheet, rows=tuple(new_rows)), notes
+    return sheet, []

@@ -28,7 +28,11 @@ from scrabble_analysis.extract import (
 from scrabble_analysis.gcg import GcgGame, write_gcg
 from scrabble_analysis.lexicon import load_lexicon
 from scrabble_analysis.pdf import prepare_input_images
-from scrabble_analysis.racks import check_rack_continuity, reconcile_game_racks
+from scrabble_analysis.racks import (
+    check_rack_continuity,
+    reconcile_game_racks,
+    repair_sheet_ocr_with_lexicon,
+)
 from scrabble_analysis.solver import ReconstructResult, reconstruct_game
 
 
@@ -55,6 +59,25 @@ class PipelineResult:
     output_dir: Path
     scorecard: Optional[TournamentScorecard] = None
     pages: List[PageConversionResult] = field(default_factory=list)
+
+
+def _merge_scorecards(
+    existing: Optional[TournamentScorecard],
+    incoming: TournamentScorecard,
+) -> TournamentScorecard:
+    """Merge rounds from multi-page tournament scorecards, deduplicating by round number."""
+    if existing is None:
+        return incoming
+    by_round = {r.round_number: r for r in existing.rounds}
+    for r in incoming.rounds:
+        by_round[r.round_number] = r
+    merged_rounds = tuple(by_round[num] for num in sorted(by_round))
+    return TournamentScorecard(
+        event=existing.event or incoming.event,
+        player_name=existing.player_name or incoming.player_name,
+        lexicon=existing.lexicon or incoming.lexicon,
+        rounds=merged_rounds,
+    )
 
 
 def _infer_lexicon(
@@ -111,6 +134,17 @@ def _reconstruct_with_fallbacks(
     resolved_lexicon = (
         lexicon_words if lexicon_words is not None else load_lexicon(lexicon_name)
     )
+    lexicon_set = (
+        resolved_lexicon
+        if isinstance(resolved_lexicon, frozenset)
+        else (
+            frozenset(w.strip().upper() for w in resolved_lexicon if w.strip())
+            if resolved_lexicon is not None
+            else None
+        )
+    )
+    sheet, ocr_notes = repair_sheet_ocr_with_lexicon(sheet, lexicon=lexicon_set)
+    warnings.extend(ocr_notes)
 
     (
         p1_nick,
@@ -303,6 +337,9 @@ def reconstruct_from_json(
     player_name: Optional[str] = None,
     default_lexicon: str = "NWL23",
     lexicon_words: Optional[Iterable[str]] = None,
+    image_path: Optional[Path] = None,
+    repair_client: Optional[GeminiClient] = None,
+    max_repairs: int = 3,
 ) -> PageConversionResult:
     """Reconstruct a .gcg file directly from an extracted scoresheet JSON file."""
     sheet_json_path = Path(sheet_json_path)
@@ -312,15 +349,14 @@ def reconstruct_from_json(
     sheet = parse_game_sheet_json(raw_sheet)
 
     scorecard: Optional[TournamentScorecard] = None
-    resolved_scorecard = scorecard_json_path
-    if resolved_scorecard is None:
-        # Auto-discover a sibling scorecard JSON file when only one exists alongside the sheet.
-        candidates = sorted(sheet_json_path.parent.glob("*_scorecard.json"))
-        if len(candidates) == 1:
-            resolved_scorecard = candidates[0]
-    if resolved_scorecard is not None:
-        raw_sc = json.loads(Path(resolved_scorecard).read_text(encoding="utf-8"))
+    if scorecard_json_path is not None:
+        raw_sc = json.loads(Path(scorecard_json_path).read_text(encoding="utf-8"))
         scorecard = parse_scorecard_json(raw_sc)
+    else:
+        # Auto-discover and merge any sibling scorecard JSON files alongside the sheet.
+        for sc_path in sorted(sheet_json_path.parent.glob("*_scorecard.json")):
+            raw_sc = json.loads(sc_path.read_text(encoding="utf-8"))
+            scorecard = _merge_scorecards(scorecard, parse_scorecard_json(raw_sc))
 
     recon, mode, warnings = _reconstruct_with_fallbacks(
         sheet,
@@ -329,6 +365,38 @@ def reconstruct_from_json(
         default_lexicon=default_lexicon,
         lexicon_words=lexicon_words,
     )
+
+    if image_path is not None and repair_client is not None:
+        for _ in range(max_repairs):
+            if recon.success or recon.failed_turn_index is None:
+                break
+            located = _locate_turn_row(sheet, recon.failed_turn_index)
+            if located is None:
+                break
+            row_num, side, bad_move = located
+            reason = "; ".join(recon.diagnostics) or "Placement did not match board or rack."
+            repaired = repair_side_move(
+                image_path,
+                repair_client,
+                row_number=row_num,
+                side=side,
+                current_move=bad_move,
+                reason=reason,
+            )
+            if repaired == bad_move:
+                break
+            sheet = _patch_sheet_move(sheet, row_num, side, repaired)
+            warnings.append(
+                f"Auto-repaired Row {row_num} ({side}): {bad_move.word!r} -> {repaired.word!r}."
+            )
+            recon, mode, new_warnings = _reconstruct_with_fallbacks(
+                sheet,
+                scorecard=scorecard,
+                player_name=player_name,
+                default_lexicon=default_lexicon,
+                lexicon_words=lexicon_words,
+            )
+            warnings.extend(new_warnings)
 
     gcg_path: Optional[Path] = None
     game: Optional[GcgGame] = None
@@ -401,9 +469,9 @@ def process_scoresheet_input(
         else:
             ptype = classify_page(img_path, client)
         page_types.append((img_path, ptype))
-        if ptype == "tournament_scorecard" and result.scorecard is None:
+        if ptype == "tournament_scorecard":
             scorecard = extract_scorecard(img_path, client)
-            result.scorecard = scorecard
+            result.scorecard = _merge_scorecards(result.scorecard, scorecard)
             scorecard_json = raw_dir / f"{img_path.stem}_scorecard.json"
             scorecard_json.write_text(
                 json.dumps(

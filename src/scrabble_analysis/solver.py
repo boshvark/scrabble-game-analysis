@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
 
 from scrabble_analysis.board import (
@@ -65,11 +65,15 @@ class ReconstructResult:
         return len(self.games) == 1
 
 
-def _rack_contains(rack: str, required: str) -> bool:
-    """Return True if the rack multiset contains all required tiles."""
-    rack_counts = Counter(rack)
-    req_counts = Counter(required)
-    return all(rack_counts[tile] >= count for tile, count in req_counts.items())
+def _rack_missing(rack: str, required: str) -> Counter[str]:
+    """Return the multiset of required tiles not present in rack."""
+    return Counter(required) - Counter(rack)
+
+
+def _rack_contains(rack: str, required: str, *, max_unknown_drawn: int = 0) -> bool:
+    """Return True if rack plus up to max_unknown_drawn tiles can supply required."""
+    missing = _rack_missing(rack, required)
+    return sum(missing.values()) <= max_unknown_drawn
 
 
 def _within_bag_limits(
@@ -250,16 +254,25 @@ def generate_candidates(
         if not possible or not placed_chars or len(placed_chars) > 7:
             continue
 
+        # When a mid-game rack has < 7 tiles (dropped drawn-tiles line), allow up to 7 - len(rack)
+        # unknown newly drawn tiles while still respecting exact bag limits and scores.
+        unknown_drawn = (
+            max(0, 7 - len(turn.rack))
+            if turn.rack and len(turn.rack) < 7
+            else 0
+        )
         for variant in _blank_variants(
             placed_chars,
-            turn.rack,
+            turn.rack if unknown_drawn == 0 else "",
             turn.blanks_known,
             final_board,
             placed_positions,
             is_withdrawn,
         ):
             rack_used = "".join("?" if ch.islower() else ch for ch in variant)
-            if turn.rack and not _rack_contains(turn.rack, rack_used):
+            if turn.rack and not _rack_contains(
+                turn.rack, rack_used, max_unknown_drawn=unknown_drawn
+            ):
                 continue
             if not _within_bag_limits(current_counts, rack_used):
                 continue
@@ -396,6 +409,31 @@ def reconstruct_game(
     return result
 
 
+def _subtract_rack(rack: str, used: str) -> str:
+    """Return the remaining leave tiles after removing used tiles from rack."""
+    if not rack:
+        return ""
+    counts = Counter(rack)
+    for ch in used:
+        if counts[ch] > 0:
+            counts[ch] -= 1
+    return sort_rack("".join(ch * n for ch, n in counts.items() if n > 0))
+
+
+def _merge_rack_with_leave(observed_rack: str, prev_leave: str) -> str:
+    """Complete a partial rack (< 7 tiles) by merging unplayed leave tiles from the prior turn."""
+    if not observed_rack or not prev_leave or len(observed_rack) >= 7:
+        return observed_rack
+    if len(prev_leave) + len(observed_rack) <= 7:
+        # Handle two-line racks where only the newly drawn tiles were transcribed.
+        return sort_rack(prev_leave + observed_rack)
+    # Handle partial overlap between kept leave tiles and transcribed rack tiles.
+    merged = Counter(prev_leave) | Counter(observed_rack)
+    if sum(merged.values()) <= 7:
+        return sort_rack("".join(ch * n for ch, n in merged.items()))
+    return observed_rack
+
+
 def _reconstruct_pass(
     player1_nick: str,
     player1_name: str,
@@ -434,6 +472,7 @@ def _reconstruct_pass(
     scores = {player1_nick: 0, player2_nick: 0}
     built_events: List[GcgEvent] = []
     last_play_by_player: dict[str, PlacementResult] = {}
+    last_leave_by_player: dict[str, str] = {}
     outcome = ReconstructResult()
 
     def search(idx: int) -> None:
@@ -479,9 +518,16 @@ def _reconstruct_pass(
 
         if turn.kind == EventKind.PLAY:
             is_withdrawn = idx in withdrawn_indices
+            prev_leave = last_leave_by_player.get(turn.player, "")
+            effective_rack = _merge_rack_with_leave(turn.rack, prev_leave)
+            active_turn = (
+                replace(turn, rack=effective_rack)
+                if effective_rack != turn.rack
+                else turn
+            )
             candidates = generate_candidates(
                 board,
-                turn,
+                active_turn,
                 is_withdrawn=is_withdrawn,
                 final_board=final_board,
                 final_board_complete=final_board_complete,
@@ -498,6 +544,7 @@ def _reconstruct_pass(
                 candidates = candidates[:1]
 
             prev_last = last_play_by_player.get(turn.player)
+            had_prev_leave = turn.player in last_leave_by_player
             for cand in candidates:
                 if len(outcome.games) >= max_solutions or outcome.nodes_explored >= max_nodes:
                     break
@@ -512,7 +559,12 @@ def _reconstruct_pass(
                     board.undo_placement(cand)
                     continue
 
-                rack = sort_rack(turn.rack if turn.rack else cand.rack_tiles_used)
+                if effective_rack:
+                    missing = _rack_missing(effective_rack, cand.rack_tiles_used)
+                    full_rack = sort_rack(effective_rack + "".join(missing.elements()))
+                else:
+                    full_rack = sort_rack(cand.rack_tiles_used)
+                rack = full_rack
                 built_events.append(
                     GcgEvent(
                         player=turn.player,
@@ -529,6 +581,10 @@ def _reconstruct_pass(
                     )
                 )
                 last_play_by_player[turn.player] = cand
+                if effective_rack:
+                    last_leave_by_player[turn.player] = _subtract_rack(
+                        full_rack, cand.rack_tiles_used
+                    )
 
                 search(idx + 1)
 
@@ -537,6 +593,10 @@ def _reconstruct_pass(
                     last_play_by_player.pop(turn.player, None)
                 else:
                     last_play_by_player[turn.player] = prev_last
+                if had_prev_leave:
+                    last_leave_by_player[turn.player] = prev_leave
+                else:
+                    last_leave_by_player.pop(turn.player, None)
                 scores[turn.player] -= cand.score
                 board.undo_placement(cand)
 
@@ -551,7 +611,14 @@ def _reconstruct_pass(
                 board.apply_placement(last_res.placement)
                 return
 
-            rack = sort_rack(turn.rack if turn.rack else last_res.rack_tiles_used)
+            prev_leave = last_leave_by_player.get(turn.player, "")
+            had_prev_leave = turn.player in last_leave_by_player
+            prior_event_rack = built_events[-1].rack if built_events else ""
+            rack = sort_rack(
+                prior_event_rack
+                or turn.rack
+                or last_res.rack_tiles_used
+            )
             built_events.append(
                 GcgEvent(
                     player=turn.player,
@@ -562,11 +629,18 @@ def _reconstruct_pass(
                 )
             )
             del last_play_by_player[turn.player]
+            if rack:
+                # A withdrawn phony returns the full pre-play rack to the player.
+                last_leave_by_player[turn.player] = rack
 
             search(idx + 1)
 
             built_events.pop()
             last_play_by_player[turn.player] = last_res
+            if had_prev_leave:
+                last_leave_by_player[turn.player] = prev_leave
+            else:
+                last_leave_by_player.pop(turn.player, None)
             scores[turn.player] -= turn.score
             board.apply_placement(last_res.placement)
 
@@ -580,21 +654,34 @@ def _reconstruct_pass(
                 scores[turn.player] -= turn.score
                 return
 
+            prev_leave = last_leave_by_player.get(turn.player, "")
+            had_prev_leave = turn.player in last_leave_by_player
+            effective_rack = _merge_rack_with_leave(turn.rack, prev_leave)
             built_events.append(
                 GcgEvent(
                     player=turn.player,
                     kind=turn.kind,
-                    rack=sort_rack(turn.rack) if turn.rack else "",
+                    rack=sort_rack(effective_rack) if effective_rack else "",
                     exchanged=turn.exchanged,
                     unplayed=sort_rack(turn.unplayed) if turn.unplayed else None,
                     score=turn.score,
                     cumulative=scores[turn.player],
                 )
             )
+            if turn.kind == EventKind.EXCHANGE and effective_rack:
+                last_leave_by_player[turn.player] = _subtract_rack(
+                    effective_rack, turn.exchanged or ""
+                )
+            elif turn.kind == EventKind.PASS and effective_rack:
+                last_leave_by_player[turn.player] = effective_rack
 
             search(idx + 1)
 
             built_events.pop()
+            if had_prev_leave:
+                last_leave_by_player[turn.player] = prev_leave
+            else:
+                last_leave_by_player.pop(turn.player, None)
             scores[turn.player] -= turn.score
 
     search(0)
