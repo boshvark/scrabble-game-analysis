@@ -340,7 +340,7 @@ class TestAnalyzeAndCoach(unittest.TestCase):
         # Raw .gcg event line must keep the dot.
         self.assertIn(">MikeThelen: ACEEMNT E5 CEM.NTA +44 44", serialized)
         # Human-readable inline note and end-of-game breakdown must parenthesize the E.
-        self.assertIn("#note [Macondo + Gemini] Optimal! Played E5 CEM(E)NTA (44, 0.0% win% loss).", serialized)
+        self.assertIn("#note [Macondo + Gemini] Optimal. Played E5 CEM(E)NTA (44, 0.0% win% loss).", serialized)
         self.assertIn("E5 CEM(E)NTA", "\n".join(game.notes))
         self.assertEqual(replay_game(parse_gcg(serialized)).scores, {"JohnHopkins": 26, "MikeThelen": 44})
 

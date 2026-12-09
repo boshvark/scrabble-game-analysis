@@ -513,7 +513,7 @@ def _format_turn_engine_note(
     played_disp = format_move_with_playthrough(turn.played_move, board)
     if turn.was_optimal:
         return (
-            f"{prefix} Optimal! Played {played_disp} ({turn.played_score}, 0.0% win% loss)."
+            f"{prefix} Optimal. Played {played_disp} ({turn.played_score}, 0.0% win% loss)."
             f"{clock_suffix}"
         )
 
