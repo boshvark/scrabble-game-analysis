@@ -170,6 +170,17 @@ class TestCoordinateSolver(unittest.TestCase):
         self.assertEqual(res.games[0].events[2].score, 26)
         self.assertTrue(any("Trusted board grid" in d for d in res.diagnostics))
 
+    def test_choose_unknown_exchange_tiles_falls_back_to_u(self) -> None:
+        from scrabble_analysis.board import Board, Direction, Placement
+        from scrabble_analysis.solver import choose_unknown_exchange_tiles
+
+        board = Board()
+        # Place 7 I tiles on the board so only 2 I tiles remain in the unseen bag.
+        board.apply_placement(Placement(row=7, col=4, direction=Direction.ACROSS, word="IIIIIII"))
+        # Reserve 1 more I in the other player's rack, leaving only 1 I available.
+        chosen = choose_unknown_exchange_tiles(5, board, reserved_tiles="I")
+        self.assertEqual(chosen, "IUUUU")
+
 
 if __name__ == "__main__":
     unittest.main()

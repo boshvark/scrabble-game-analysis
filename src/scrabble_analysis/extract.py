@@ -785,6 +785,7 @@ def sheet_to_observed_turns(
             return
         if move.action == "exchange":
             exchanged = move.exchanged or "I"
+            is_unknown_exchange = not bool(move.rack)
             rack = move.rack or exchanged
             turns.append(
                 ObservedTurn(
@@ -794,6 +795,7 @@ def sheet_to_observed_turns(
                     exchanged=exchanged,
                     score=0,
                     cumulative=move.cumulative,
+                    unknown_exchange=is_unknown_exchange,
                 )
             )
             return

@@ -42,6 +42,7 @@ class ObservedTurn:
     unplayed: Optional[str] = None
     playthrough_indices: Optional[Tuple[int, ...]] = None
     blanks_known: bool = True
+    unknown_exchange: bool = False
 
 
 @dataclass
@@ -425,6 +426,42 @@ def _subtract_rack(rack: str, used: str) -> str:
     return sort_rack("".join(ch * n for ch, n in counts.items() if n > 0))
 
 
+_TERRIBLE_EXCHANGE_ORDER = "IUVWOQKJXZBGFPYMHCDLNRSTA?"
+
+
+def choose_unknown_exchange_tiles(
+    count: int,
+    board: Board,
+    *,
+    reserved_tiles: str = "",
+) -> str:
+    """Choose placeholder tiles for an unknown opponent exchange from unseen bag tiles."""
+    if count <= 0:
+        return ""
+    used: Counter[str] = Counter()
+    for r in range(BOARD_SIZE):
+        for c in range(BOARD_SIZE):
+            ch = board.get(r, c)
+            if ch is not None:
+                used["?" if ch.islower() else ch] += 1
+    used.update(reserved_tiles)
+
+    available = Counter(LETTER_DISTRIBUTION) - used
+    chosen: List[str] = []
+    remaining = count
+    for tile in _TERRIBLE_EXCHANGE_ORDER:
+        if remaining <= 0:
+            break
+        take = min(available.get(tile, 0), remaining)
+        if take > 0:
+            chosen.extend([tile] * take)
+            remaining -= take
+    if remaining > 0:
+        # Fall back to I if the unseen tile count is somehow exhausted.
+        chosen.extend(["I"] * remaining)
+    return sort_rack("".join(chosen))
+
+
 def _merge_rack_with_leave(observed_rack: str, prev_leave: str) -> str:
     """Complete a partial rack (< 7 tiles) by merging unplayed leave tiles from the prior turn."""
     if not observed_rack or not prev_leave or len(observed_rack) >= 7:
@@ -667,12 +704,27 @@ def _reconstruct_pass(
             prev_leave = last_leave_by_player.get(turn.player, "")
             had_prev_leave = turn.player in last_leave_by_player
             effective_rack = _merge_rack_with_leave(turn.rack, prev_leave)
+            exchanged_tiles = turn.exchanged
+            if turn.kind == EventKind.EXCHANGE and turn.unknown_exchange:
+                other_player = player2_nick if turn.player == player1_nick else player1_nick
+                other_reserved = last_leave_by_player.get(other_player, "")
+                # Also reserve the next turn's known rack for the other player if available.
+                if idx + 1 < len(turns) and turns[idx + 1].player == other_player and turns[idx + 1].rack:
+                    other_reserved = turns[idx + 1].rack
+                exchange_count = len(turn.exchanged or "") or 1
+                chosen_exchange = choose_unknown_exchange_tiles(
+                    exchange_count,
+                    board,
+                    reserved_tiles=other_reserved,
+                )
+                effective_rack = chosen_exchange
+                exchanged_tiles = chosen_exchange
             built_events.append(
                 GcgEvent(
                     player=turn.player,
                     kind=turn.kind,
                     rack=sort_rack(effective_rack) if effective_rack else "",
-                    exchanged=turn.exchanged,
+                    exchanged=exchanged_tiles,
                     unplayed=sort_rack(turn.unplayed) if turn.unplayed else None,
                     score=turn.score,
                     cumulative=scores[turn.player],
@@ -680,7 +732,7 @@ def _reconstruct_pass(
             )
             if turn.kind == EventKind.EXCHANGE and effective_rack:
                 last_leave_by_player[turn.player] = _subtract_rack(
-                    effective_rack, turn.exchanged or ""
+                    effective_rack, exchanged_tiles or ""
                 )
             elif turn.kind == EventKind.PASS and effective_rack:
                 last_leave_by_player[turn.player] = effective_rack
