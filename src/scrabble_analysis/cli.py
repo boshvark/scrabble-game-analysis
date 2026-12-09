@@ -104,6 +104,8 @@ def _cmd_extract(args: argparse.Namespace) -> int:
                 else "unknown error"
             )
             print(f"FAIL {page.page_image.name}: {diag}", file=sys.stderr)
+            if page.review_path is not None:
+                print(f"     REVIEW: {page.review_path}", file=sys.stderr)
 
     return 0 if failures == 0 else 1
 

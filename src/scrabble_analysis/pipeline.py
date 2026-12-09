@@ -27,7 +27,7 @@ from scrabble_analysis.extract import (
 )
 from scrabble_analysis.gcg import GcgGame, write_gcg
 from scrabble_analysis.lexicon import load_lexicon
-from scrabble_analysis.pdf import prepare_input_images
+from scrabble_analysis.pdf import crop_scoresheet_row_band, prepare_input_images
 from scrabble_analysis.racks import (
     check_rack_continuity,
     reconcile_game_racks,
@@ -49,6 +49,7 @@ class PageConversionResult:
     reconstruction: Optional[ReconstructResult] = None
     solver_mode: str = ""
     warnings: List[str] = field(default_factory=list)
+    review_path: Optional[Path] = None
 
 
 @dataclass
@@ -59,6 +60,66 @@ class PipelineResult:
     output_dir: Path
     scorecard: Optional[TournamentScorecard] = None
     pages: List[PageConversionResult] = field(default_factory=list)
+
+
+def _write_review_bundle(
+    review_dir: Path,
+    *,
+    stem: str,
+    sheet: ExtractedGameSheet,
+    json_path: Path,
+    recon: ReconstructResult,
+    warnings: Sequence[str],
+    image_path: Optional[Path] = None,
+    out_dir: Optional[Path] = None,
+) -> Path:
+    """Write a structured review bundle and row crop for a stalled game to aid visual inspection."""
+    review_dir.mkdir(parents=True, exist_ok=True)
+    located = (
+        _locate_turn_row(sheet, recon.failed_turn_index)
+        if recon.failed_turn_index is not None
+        else None
+    )
+    row_num: Optional[int] = None
+    side: Optional[str] = None
+    failed_move_dict: Optional[dict] = None
+    crop_path: Optional[Path] = None
+    if located is not None:
+        row_num, side, bad_move = located
+        failed_move_dict = {
+            "action": bad_move.action,
+            "rack": bad_move.rack,
+            "word": bad_move.word,
+            "score": bad_move.score,
+            "cumulative": bad_move.cumulative,
+            "is_phony_withdrawn": bad_move.is_phony_withdrawn,
+        }
+        if image_path is not None and image_path.exists():
+            crop_dest = review_dir / f"{stem}_row_{row_num:02d}_crop{image_path.suffix or '.jpg'}"
+            crop_path = crop_scoresheet_row_band(image_path, row_num, crop_dest)
+
+    target_out = str(out_dir or review_dir.parent)
+    bundle = {
+        "round_number": sheet.round_number,
+        "opponent_name": sheet.opponent_name,
+        "went_first": sheet.went_first,
+        "json_path": str(json_path),
+        "page_image": str(image_path) if image_path is not None else None,
+        "row_crop_image": str(crop_path) if crop_path is not None else None,
+        "failed_turn_index": recon.failed_turn_index,
+        "failed_row_number": row_num,
+        "failed_side": side,
+        "failed_move": failed_move_dict,
+        "diagnostics": list(recon.diagnostics),
+        "warnings": list(warnings),
+        "reconstruct_command": (
+            f"PYTHONPATH=src python3 -m scrabble_analysis.cli reconstruct "
+            f"{json_path} --out {target_out}"
+        ),
+    }
+    bundle_path = review_dir / f"{stem}_review.json"
+    bundle_path.write_text(json.dumps(bundle, indent=2) + "\n", encoding="utf-8")
+    return bundle_path
 
 
 def _merge_scorecards(
@@ -400,6 +461,7 @@ def reconstruct_from_json(
 
     gcg_path: Optional[Path] = None
     game: Optional[GcgGame] = None
+    review_path: Optional[Path] = None
     if recon.success:
         game = recon.games[0]
         if output_path.suffix.lower() == ".gcg":
@@ -414,17 +476,29 @@ def reconstruct_from_json(
             )
             gcg_path = output_path / f"{round_tag}_{game.player1_nick}_vs_{game.player2_nick}.gcg"
         gcg_path.write_text(write_gcg(game), encoding="utf-8")
-    elif recon.failed_turn_index is not None:
-        located = _locate_turn_row(sheet, recon.failed_turn_index)
-        if located is not None:
-            row_num, side, bad_move = located
-            warnings.append(
-                f"Failed near Row {row_num} ({side}): word={bad_move.word!r}, "
-                f"rack={bad_move.rack!r}, score={bad_move.score}, cumulative={bad_move.cumulative}."
-            )
+    else:
+        if recon.failed_turn_index is not None:
+            located = _locate_turn_row(sheet, recon.failed_turn_index)
+            if located is not None:
+                row_num, side, bad_move = located
+                warnings.append(
+                    f"Failed near Row {row_num} ({side}): word={bad_move.word!r}, "
+                    f"rack={bad_move.rack!r}, score={bad_move.score}, cumulative={bad_move.cumulative}."
+                )
+        base_out = output_path.parent if output_path.suffix.lower() == ".gcg" else output_path
+        review_path = _write_review_bundle(
+            base_out / "needs_review",
+            stem=sheet_json_path.stem,
+            sheet=sheet,
+            json_path=sheet_json_path,
+            recon=recon,
+            warnings=warnings,
+            image_path=image_path,
+            out_dir=base_out,
+        )
 
     return PageConversionResult(
-        page_image=sheet_json_path,
+        page_image=image_path or sheet_json_path,
         page_type="game_scoresheet",
         round_number=sheet.round_number,
         gcg_path=gcg_path,
@@ -433,6 +507,7 @@ def reconstruct_from_json(
         reconstruction=recon,
         solver_mode=mode,
         warnings=warnings,
+        review_path=review_path,
     )
 
 
@@ -548,12 +623,24 @@ def process_scoresheet_input(
 
         gcg_path: Optional[Path] = None
         game: Optional[GcgGame] = None
+        review_path: Optional[Path] = None
         if recon.success:
             game = recon.games[0]
             round_tag = f"round_{sheet.round_number:02d}" if sheet.round_number else img_path.stem
             gcg_name = f"{round_tag}_{game.player1_nick}_vs_{game.player2_nick}.gcg"
             gcg_path = output_dir / gcg_name
             gcg_path.write_text(write_gcg(game), encoding="utf-8")
+        else:
+            review_path = _write_review_bundle(
+                output_dir / "needs_review",
+                stem=img_path.stem,
+                sheet=sheet,
+                json_path=json_path,
+                recon=recon,
+                warnings=warnings,
+                image_path=img_path,
+                out_dir=output_dir,
+            )
 
         result.pages.append(
             PageConversionResult(
@@ -566,6 +653,7 @@ def process_scoresheet_input(
                 reconstruction=recon,
                 solver_mode=mode,
                 warnings=warnings,
+                review_path=review_path,
             )
         )
 
