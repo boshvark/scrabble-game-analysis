@@ -181,6 +181,25 @@ class TestCoordinateSolver(unittest.TestCase):
         chosen = choose_unknown_exchange_tiles(5, board, reserved_tiles="I")
         self.assertEqual(chosen, "IUUUU")
 
+    def test_find_non_lexicon_plays_flags_invalid_main_and_cross_words(self) -> None:
+        from scrabble_analysis.gcg import EventKind, GcgEvent, GcgGame
+        from scrabble_analysis.solver import find_non_lexicon_plays
+
+        game = GcgGame(
+            player1_nick="P1",
+            player1_name="Player One",
+            player2_nick="P2",
+            player2_name="Player Two",
+            lexicon="NWL23",
+            events=[
+                GcgEvent(player="P1", kind=EventKind.PLAY, rack="EILMPW", coord="H4", word="WIMPLE", score=34, cumulative=34),
+                GcgEvent(player="P2", kind=EventKind.PLAY, rack="EG", coord="8G", word="G.E", score=4, cumulative=4),
+            ],
+        )
+        warnings = find_non_lexicon_plays(game, frozenset({"WIMPLE", "GIE"}))
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("GLE", warnings[0])
+
 
 if __name__ == "__main__":
     unittest.main()

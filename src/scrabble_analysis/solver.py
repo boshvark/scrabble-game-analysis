@@ -411,8 +411,41 @@ def reconstruct_game(
             relaxed.diagnostics.append(
                 "Used relaxed cross-word lexicon pass (likely due to an unchallenged phony cross-word)."
             )
+            relaxed.diagnostics.extend(find_non_lexicon_plays(relaxed.games[0], lexicon))
             return relaxed
+    if result.success and lexicon is not None:
+        result.diagnostics.extend(find_non_lexicon_plays(result.games[0], lexicon))
     return result
+
+
+def find_non_lexicon_plays(game: GcgGame, lexicon: FrozenSet[str]) -> List[str]:
+    """Return diagnostic strings for any non-withdrawn main or cross words absent from lexicon."""
+    board = Board()
+    last_play: dict[str, PlacementResult] = {}
+    warnings: List[str] = []
+    for idx, ev in enumerate(game.events):
+        is_withdrawn = (
+            idx + 1 < len(game.events)
+            and game.events[idx + 1].kind == EventKind.PHONY_WITHDRAWAL
+            and game.events[idx + 1].player == ev.player
+        )
+        if ev.kind == EventKind.PLAY and ev.coord and ev.word:
+            row, col, direction = parse_coord(ev.coord)
+            res = board.apply_placement(Placement(row=row, col=col, direction=direction, word=ev.word))
+            last_play[ev.player] = res
+            if not is_withdrawn:
+                invalid = [
+                    w for w in [res.main_word] + list(res.cross_words)
+                    if w.upper() not in lexicon
+                ]
+                if invalid:
+                    warnings.append(
+                        f"Turn {idx + 1} ({ev.player} {ev.coord} {ev.word}): "
+                        f"non-lexicon word(s) {', '.join(invalid)}."
+                    )
+        elif ev.kind == EventKind.PHONY_WITHDRAWAL and ev.player in last_play:
+            board.undo_placement(last_play.pop(ev.player))
+    return warnings
 
 
 def _subtract_rack(rack: str, used: str) -> str:
