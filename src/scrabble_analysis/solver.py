@@ -645,6 +645,12 @@ def _reconstruct_pass(
                 else:
                     full_rack = sort_rack(cand.rack_tiles_used)
                 rack = full_rack
+                event_notes: List[str] = []
+                if cand.score != turn.score:
+                    event_notes.append(
+                        f"Over-the-board scoring error: recorded as {turn.score} on the scoresheet, "
+                        f"actual score is {cand.score}."
+                    )
                 built_events.append(
                     GcgEvent(
                         player=turn.player,
@@ -658,6 +664,7 @@ def _reconstruct_pass(
                         word=cand.placement.word,
                         score=cand.score,
                         cumulative=scores[turn.player],
+                        notes=event_notes,
                     )
                 )
                 last_play_by_player[turn.player] = cand

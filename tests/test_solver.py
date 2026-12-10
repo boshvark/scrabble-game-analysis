@@ -168,6 +168,10 @@ class TestCoordinateSolver(unittest.TestCase):
         # Reconstructed game uses the true board score (26) rather than the miscalculated 24.
         self.assertEqual(res.games[0].events[2].coord, "8A")
         self.assertEqual(res.games[0].events[2].score, 26)
+        self.assertEqual(
+            res.games[0].events[2].notes,
+            ["Over-the-board scoring error: recorded as 24 on the scoresheet, actual score is 26."],
+        )
         self.assertTrue(any("Trusted board grid" in d for d in res.diagnostics))
 
     def test_choose_unknown_exchange_tiles_falls_back_to_u(self) -> None:
