@@ -137,6 +137,35 @@ def _better_alternatives(turn: TurnAnalysis, limit: int = 2) -> List[CandidatePl
     return alts
 
 
+def _display_turn_numbers(
+    analysis: GameAnalysis,
+    game: Optional[GcgGame] = None,
+) -> Dict[int, int]:
+    """Map Macondo 1-based ply indices to Scrabble full-turn numbers (both players' 1st play = Turn 1)."""
+    mapping: Dict[int, int] = {}
+    if game is not None:
+        turn_counter = 0
+        player_turns: Dict[str, int] = {}
+        for ev in game.events:
+            if ev.kind in (
+                EventKind.PLAY,
+                EventKind.EXCHANGE,
+                EventKind.PASS,
+                EventKind.CHALLENGE_BONUS,
+                EventKind.PHONY_WITHDRAWAL,
+            ):
+                turn_counter += 1
+                if ev.kind in (EventKind.PLAY, EventKind.EXCHANGE, EventKind.PASS):
+                    player_turns[ev.player] = player_turns.get(ev.player, 0) + 1
+                mapping[turn_counter] = player_turns.get(ev.player, 1)
+        return mapping
+
+    # Fallback when GcgGame is unavailable: convert 1-based ply to full-turn number.
+    for t in analysis.turns:
+        mapping[t.turn_number] = (t.turn_number + 1) // 2
+    return mapping
+
+
 def _board_states_by_turn(game: Optional[GcgGame]) -> Dict[int, Board]:
     """Replay a GcgGame and snapshot the board state immediately before each Macondo turn."""
     if game is None:
@@ -278,8 +307,10 @@ def render_deterministic_summary(
         lines.append("| :---: | :--- | :--- | :--- | :--- | :--- | :---: | :---: |")
 
     boards = _board_states_by_turn(game)
+    display_turns = _display_turn_numbers(analysis, game)
     for t in analysis.turns:
         board = boards.get(t.turn_number)
+        disp_turn = display_turns.get(t.turn_number, t.turn_number)
         played_leave = _find_leave(t, t.played_move)
         opt_leave = _find_leave(t, t.optimal_move)
         played_disp = format_move_with_playthrough(t.played_move, board)
@@ -296,7 +327,7 @@ def render_deterministic_summary(
         )
         sev = "-" if t.was_optimal else t.mistake_size.title()
         base = (
-            f"| {t.turn_number} | {t.player} | {t.phase} ({t.tiles_in_bag}) | "
+            f"| {disp_turn} | {t.player} | {t.phase} ({t.tiles_in_bag}) | "
             f"`{t.rack}` | {played_cell} | {opt_cell} | {_format_loss(t)} | {sev} |"
         )
         if has_clock:
@@ -334,8 +365,10 @@ def _build_coaching_context(
         }
 
     boards = _board_states_by_turn(game)
+    display_turns = _display_turn_numbers(analysis, game)
     for t in analysis.turns:
         board = boards.get(t.turn_number)
+        disp_turn = display_turns.get(t.turn_number, t.turn_number)
         top_summary = []
         for play in t.top_plays[:4]:
             entry: Dict[str, Any] = {
@@ -354,7 +387,7 @@ def _build_coaching_context(
 
         eq_loss = _equity_loss(t)
         turn_entry: Dict[str, Any] = {
-            "turn": t.turn_number,
+            "turn": disp_turn,
             "player": t.player,
             "phase": t.phase,
             "tiles_in_bag": t.tiles_in_bag,
@@ -399,11 +432,24 @@ def generate_structured_coaching(
         f"{json.dumps(context, indent=2)}\n```\n"
     )
     data = client.generate_json_from_text(prompt, _COACHING_SCHEMA, temperature=0.2)
-    turn_notes = {
-        int(item["turn"]): str(item["note"]).strip()
-        for item in data.get("turn_notes", [])
-        if str(item.get("note", "")).strip()
-    }
+    display_turns = _display_turn_numbers(analysis, game)
+    # Map full-turn numbers returned by Gemini back to Macondo's internal ply keys.
+    display_to_plies: Dict[int, List[int]] = {}
+    for t in analysis.turns:
+        disp = display_turns.get(t.turn_number, t.turn_number)
+        display_to_plies.setdefault(disp, []).append(t.turn_number)
+    turn_notes: Dict[int, str] = {}
+    for item in data.get("turn_notes", []):
+        note_text = str(item.get("note", "")).strip()
+        if not note_text:
+            continue
+        disp = int(item["turn"])
+        plies = display_to_plies.get(disp)
+        if plies:
+            ply = plies.pop(0)
+            turn_notes[ply] = note_text
+        else:
+            turn_notes[disp] = note_text
     return CoachingNarrative(
         high_level_summary=str(data.get("high_level_summary", "")).strip(),
         key_takeaways=tuple(
@@ -447,7 +493,9 @@ def render_coaching_markdown(
     lines.append("## Turn-by-Turn Coaching Notes")
     lines.append("")
     boards = _board_states_by_turn(game)
+    display_turns = _display_turn_numbers(analysis, game)
     for t in analysis.turns:
+        disp_turn = display_turns.get(t.turn_number, t.turn_number)
         note = coaching.turn_notes.get(t.turn_number)
         if not note:
             continue
@@ -465,7 +513,7 @@ def render_coaching_markdown(
         )
         sev = "Optimal" if t.was_optimal else f"{t.mistake_size.title()} ({loss_str}{eq_str})"
         lines.append(
-            f"- **Turn {t.turn_number} (`{t.rack}` — {sev}{clock_part}):** "
+            f"- **Turn {disp_turn} (`{t.rack}` — {sev}{clock_part}):** "
             f"Played `{played_disp}` ({t.played_score}) vs. Optimal `{opt_disp}` ({t.optimal_score}). {note}"
         )
     lines.append("")
@@ -594,6 +642,7 @@ def _build_end_summary_notes(
     *,
     coaching: Optional[CoachingNarrative] = None,
     boards: Optional[Dict[int, Board]] = None,
+    display_turns: Optional[Dict[int, int]] = None,
 ) -> List[str]:
     """Format end-of-game #note lines with blank #note separators between sections."""
     has_clock = any(t.clock_remaining_seconds is not None for t in analysis.turns)
@@ -629,13 +678,15 @@ def _build_end_summary_notes(
     lines.append("-" * len(header))
 
     board_map = boards or {}
+    turn_map = display_turns or {}
     for t in analysis.turns:
         board = board_map.get(t.turn_number)
+        disp_turn = turn_map.get(t.turn_number, t.turn_number)
         played_disp = format_move_with_playthrough(t.played_move, board)
         opt_disp = format_move_with_playthrough(t.optimal_move, board)
         sev = "-" if t.was_optimal else t.mistake_size.title()
         row = (
-            f"{t.turn_number:<5} {t.player:<14} {t.rack:<8} "
+            f"{disp_turn:<5} {t.player:<14} {t.rack:<8} "
             f"{played_disp:<16} {opt_disp:<16} {_format_loss(t):<10} "
             f"{t.phase:<8} {sev:<8}"
         )
@@ -697,5 +748,10 @@ def annotate_gcg_with_analysis(
         # Insert an empty #note separator before the game summary when prior manual notes exist.
         game.notes.append("")
     game.notes.extend(
-        _build_end_summary_notes(analysis, coaching=coaching, boards=boards)
+        _build_end_summary_notes(
+            analysis,
+            coaching=coaching,
+            boards=boards,
+            display_turns=_display_turn_numbers(analysis, game),
+        )
     )

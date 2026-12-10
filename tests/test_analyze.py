@@ -342,6 +342,10 @@ class TestAnalyzeAndCoach(unittest.TestCase):
         # Human-readable inline note and end-of-game breakdown must parenthesize the E.
         self.assertIn("#note [Macondo + Gemini] Optimal. Played E5 CEM(E)NTA (44, 0.0% win% loss).", serialized)
         self.assertIn("E5 CEM(E)NTA", "\n".join(game.notes))
+        # Player 2's first play (ply 2) must be numbered Turn 1 in full-turn notation.
+        self.assertIn("#note 1     MikeThelen", serialized)
+        md = render_deterministic_summary(analysis, game=game)
+        self.assertIn("| 1 | MikeThelen |", md)
         self.assertEqual(replay_game(parse_gcg(serialized)).scores, {"JohnHopkins": 26, "MikeThelen": 44})
 
 
