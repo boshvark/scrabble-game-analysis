@@ -453,7 +453,7 @@ def run_magpie_analysis(
         player_arg = f" {player}" if player else ""
         analyze_cmd = (
             f"analyze {tmp_gcg}{player_arg} "
-            f"-mistakes true -aegspread true -tlim {tlim}\nquit\n"
+            f"-mistakes true -aegspread true -tlim {tlim} -etlim 15 -pegtlim 15\nquit\n"
         )
         proc = subprocess.run(
             cmd,
