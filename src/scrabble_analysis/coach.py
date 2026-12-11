@@ -271,7 +271,10 @@ def render_deterministic_summary(
         lines.append("")
 
     if analysis.analyzer_version:
-        lines.append(f"- **Engine:** Macondo `{analysis.analyzer_version}`")
+        if analysis.analyzer_version.lower().startswith("magpie"):
+            lines.append(f"- **Engine:** `{analysis.analyzer_version}`")
+        else:
+            lines.append(f"- **Engine:** Macondo `{analysis.analyzer_version}`")
     lines.append("")
 
     if analysis.summaries:
@@ -610,21 +613,51 @@ def _is_summary_block_line(stripped: str) -> bool:
     return False
 
 
+def _engine_label_from_tag(tag: str) -> str:
+    """Extract the engine display label (e.g. 'Macondo' or 'MAGPIE') from a #note tag."""
+    return tag.split("+", 1)[0].strip()
+
+
+def _matches_engine_summary_header(stripped: str, engine_label: str) -> bool:
+    """Return True if a Game Summary header belongs to the specified engine."""
+    low = stripped.lower()
+    target = engine_label.lower()
+    if low == f"=== game summary ({target}) ===":
+        return True
+    # Treat legacy unlabeled '=== Game Summary ===' headers as belonging to Macondo.
+    if target == "macondo" and low == "=== game summary ===":
+        return True
+    return False
+
+
 def _strip_auto_notes(notes: List[str], tag: str) -> List[str]:
-    """Remove previously generated [tag] notes and summary blocks while preserving manual notes."""
+    """Remove previously generated [tag] notes and matching engine summary blocks while preserving other notes."""
     tag_prefix = f"[{tag}]"
+    engine_label = _engine_label_from_tag(tag)
     cleaned: List[str] = []
     skip_summary_block = False
     for line in notes:
         stripped = line.strip()
-        if stripped == tag_prefix or stripped == "=== Game Summary ===":
-            # Remove any blank separator line immediately preceding the summary block.
+        if stripped.startswith("=== Game Summary"):
+            if _matches_engine_summary_header(stripped, engine_label):
+                # Remove any blank separator line immediately preceding the matching summary block.
+                while cleaned and not cleaned[-1].strip():
+                    cleaned.pop()
+                skip_summary_block = True
+                continue
+            if skip_summary_block:
+                skip_summary_block = False
+                if cleaned and cleaned[-1].strip():
+                    cleaned.append("")
+            cleaned.append(line)
+            continue
+        if stripped == tag_prefix:
             while cleaned and not cleaned[-1].strip():
                 cleaned.pop()
             skip_summary_block = True
             continue
         if stripped.startswith(tag_prefix):
-            if "=== Game Summary ===" in stripped:
+            if "=== Game Summary" in stripped:
                 while cleaned and not cleaned[-1].strip():
                     cleaned.pop()
                 skip_summary_block = True
@@ -643,11 +676,22 @@ def _build_end_summary_notes(
     coaching: Optional[CoachingNarrative] = None,
     boards: Optional[Dict[int, Board]] = None,
     display_turns: Optional[Dict[int, int]] = None,
+    engine_label: Optional[str] = None,
 ) -> List[str]:
     """Format end-of-game #note lines with blank #note separators between sections."""
     has_clock = any(t.clock_remaining_seconds is not None for t in analysis.turns)
+    summary_title = (
+        f"=== Game Summary ({engine_label}) ==="
+        if engine_label
+        else "=== Game Summary ==="
+    )
+    breakdown_title = (
+        f"=== Turn-by-Turn Engine Breakdown ({engine_label}) ==="
+        if engine_label
+        else "=== Turn-by-Turn Engine Breakdown ==="
+    )
     lines: List[str] = [
-        "=== Game Summary ===",
+        summary_title,
     ]
 
     if analysis.summaries:
@@ -667,7 +711,7 @@ def _build_end_summary_notes(
             )
 
     lines.append("")
-    lines.append("=== Turn-by-Turn Engine Breakdown ===")
+    lines.append(breakdown_title)
     header = (
         f"{'Turn':<5} {'Player':<14} {'Rack':<8} {'Played':<16} "
         f"{'Optimal':<16} {'Diff':<10} {'Phase':<8} {'Mistake':<8}"
@@ -745,7 +789,7 @@ def annotate_gcg_with_analysis(
 
     game.notes = _strip_auto_notes(game.notes, tag)
     if game.notes and game.notes[-1].strip():
-        # Insert an empty #note separator before the game summary when prior manual notes exist.
+        # Insert an empty #note separator before the game summary when prior notes exist.
         game.notes.append("")
     game.notes.extend(
         _build_end_summary_notes(
@@ -753,5 +797,6 @@ def annotate_gcg_with_analysis(
             coaching=coaching,
             boards=boards,
             display_turns=_display_turn_numbers(analysis, game),
+            engine_label=_engine_label_from_tag(tag),
         )
     )

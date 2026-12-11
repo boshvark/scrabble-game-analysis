@@ -495,6 +495,71 @@ def choose_unknown_exchange_tiles(
     return sort_rack("".join(chosen))
 
 
+def backfill_opponent_endgame_racks(game: GcgGame) -> int:
+    """Backfill exact opponent racks on empty-bag turns so strict .gcg parsers do not see premature out-plays."""
+    # Compute the number of tiles remaining in the bag immediately before each event.
+    bag = sum(LETTER_DISTRIBUTION.values()) - 14
+    bag_before: List[int] = []
+    withdrawn_indices: Set[int] = set()
+    for idx in range(len(game.events) - 1):
+        ev = game.events[idx]
+        nxt = game.events[idx + 1]
+        if (
+            ev.kind == EventKind.PLAY
+            and nxt.kind == EventKind.PHONY_WITHDRAWAL
+            and ev.player == nxt.player
+        ):
+            withdrawn_indices.add(idx)
+
+    for idx, ev in enumerate(game.events):
+        bag_before.append(bag)
+        if ev.kind == EventKind.PLAY and idx not in withdrawn_indices and ev.word:
+            placed_count = sum(1 for ch in ev.word if ch != ".")
+            bag = max(0, bag - placed_count)
+
+    # Determine each player's final unplayed tiles at the end of the game.
+    players = [game.player1_nick, game.player2_nick]
+    rack_after: dict[str, str] = {p: "" for p in players}
+    for ev in game.events:
+        if ev.kind == EventKind.END_RACK_BONUS and ev.unplayed:
+            other = game.player2_nick if ev.player == game.player1_nick else game.player1_nick
+            rack_after[other] = sort_rack(ev.unplayed)
+            rack_after[ev.player] = ""
+        elif ev.kind == EventKind.END_RACK_PENALTY and ev.unplayed:
+            rack_after[ev.player] = sort_rack(ev.unplayed)
+
+    updated = 0
+    # Walk backward through empty-bag turns to reconstruct exact pre-turn racks.
+    for idx in range(len(game.events) - 1, -1, -1):
+        ev = game.events[idx]
+        if bag_before[idx] != 0:
+            continue
+        if ev.player not in rack_after:
+            continue
+        if ev.kind == EventKind.PLAY:
+            if idx in withdrawn_indices:
+                expected_rack = rack_after[ev.player]
+            else:
+                played_tiles = "".join(
+                    "?" if ch.islower() else ch
+                    for ch in (ev.word or "")
+                    if ch != "."
+                )
+                expected_rack = sort_rack(rack_after[ev.player] + played_tiles)
+            if len(expected_rack) <= 7:
+                rack_after[ev.player] = expected_rack
+                if len(ev.rack) < len(expected_rack):
+                    ev.rack = expected_rack
+                    updated += 1
+        elif ev.kind in (EventKind.PASS, EventKind.PHONY_WITHDRAWAL):
+            expected_rack = rack_after[ev.player]
+            if expected_rack and len(expected_rack) <= 7 and ev.rack != expected_rack:
+                if not ev.rack or len(ev.rack) < len(expected_rack) or ev.kind == EventKind.PASS:
+                    ev.rack = expected_rack
+                    updated += 1
+    return updated
+
+
 def _merge_rack_with_leave(observed_rack: str, prev_leave: str) -> str:
     """Complete a partial rack (< 7 tiles) by merging unplayed leave tiles from the prior turn."""
     if not observed_rack or not prev_leave or len(observed_rack) >= 7:
@@ -583,6 +648,7 @@ def _reconstruct_pass(
                 lexicon=lexicon_name,
                 events=list(built_events),
             )
+            backfill_opponent_endgame_racks(game)
             # Confirm the assembled game passes the independent .gcg replay validator.
             try:
                 replay_game(game)
@@ -759,6 +825,17 @@ def _reconstruct_pass(
                 )
                 effective_rack = chosen_exchange
                 exchanged_tiles = chosen_exchange
+            elif turn.kind == EventKind.PASS and not effective_rack:
+                # Assign a single unseen placeholder tile so strict .gcg parsers accept opponent passes.
+                other_player = player2_nick if turn.player == player1_nick else player1_nick
+                other_reserved = last_leave_by_player.get(other_player, "")
+                if idx + 1 < len(turns) and turns[idx + 1].player == other_player and turns[idx + 1].rack:
+                    other_reserved = turns[idx + 1].rack
+                effective_rack = choose_unknown_exchange_tiles(
+                    1,
+                    board,
+                    reserved_tiles=other_reserved,
+                )
             built_events.append(
                 GcgEvent(
                     player=turn.player,

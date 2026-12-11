@@ -20,6 +20,12 @@ from scrabble_analysis.coach import (
 )
 from scrabble_analysis.extract import DEFAULT_GEMINI_MODEL, GeminiClient
 from scrabble_analysis.gcg import parse_gcg, replay_game, write_gcg
+from scrabble_analysis.magpie import (
+    find_magpie_binary,
+    parse_magpie_report,
+    run_magpie_analysis,
+    validate_gcg_with_magpie,
+)
 from scrabble_analysis.pipeline import process_scoresheet_input, reconstruct_from_json
 
 
@@ -41,16 +47,29 @@ def _parse_pages(raw: Optional[str]) -> Optional[List[int]]:
 
 
 def _cmd_validate(args: argparse.Namespace) -> int:
-    """Validate one or more .gcg files using deterministic Scrabble replay."""
+    """Validate one or more .gcg files using deterministic replay and optional MAGPIE strict loading."""
     ok = True
+    use_magpie = (not args.no_magpie) and (
+        find_magpie_binary(args.magpie_bin) is not None
+    )
     for raw_path in args.files:
         path = Path(raw_path)
         try:
             game = parse_gcg(path.read_text(encoding="utf-8"))
             res = replay_game(game)
+            magpie_suffix = ""
+            if use_magpie:
+                magpie_errors = validate_gcg_with_magpie(
+                    path,
+                    magpie_bin=args.magpie_bin,
+                    data_dir=args.magpie_data_dir,
+                )
+                if magpie_errors:
+                    raise RuntimeError("MAGPIE: " + "; ".join(magpie_errors))
+                magpie_suffix = ", magpie=ok"
             print(
                 f"OK   {path.name}: {res.scores} "
-                f"(lexicon={game.lexicon}, tiles={sum(res.final_tile_counts.values())})"
+                f"(lexicon={game.lexicon}, tiles={sum(res.final_tile_counts.values())}{magpie_suffix})"
             )
         except Exception as exc:
             ok = False
@@ -146,7 +165,7 @@ def _cmd_reconstruct(args: argparse.Namespace) -> int:
 
 
 def _cmd_analyze(args: argparse.Namespace) -> int:
-    """Analyze a .gcg game with Macondo and generate a Markdown coaching report."""
+    """Analyze a .gcg game with Macondo or MAGPIE and generate a Markdown coaching report."""
     gcg_path = Path(args.gcg_file)
     game = parse_gcg(gcg_path.read_text(encoding="utf-8"))
 
@@ -154,18 +173,41 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
     if args.sheet_json:
         clock_map = extract_clock_map_from_sheet_json(Path(args.sheet_json))
 
-    if args.macondo_json:
-        raw_macondo = json.loads(Path(args.macondo_json).read_text(encoding="utf-8"))
-        analysis = parse_macondo_json(raw_macondo, clock_by_turn=clock_map)
+    engine = args.engine
+    if engine == "magpie":
+        if args.magpie_report:
+            report_text = Path(args.magpie_report).read_text(encoding="utf-8")
+            analysis = parse_magpie_report(
+                report_text,
+                clock_by_turn=clock_map,
+                game=game,
+            )
+        else:
+            save_report = Path(args.save_magpie_report) if args.save_magpie_report else None
+            analysis = run_magpie_analysis(
+                gcg_path,
+                player=args.player,
+                clock_by_turn=clock_map,
+                game=game,
+                magpie_bin=args.magpie_bin,
+                data_dir=args.magpie_data_dir,
+                tlim=args.magpie_tlim,
+                threads=args.magpie_threads,
+                save_report_path=save_report,
+            )
     else:
-        save_json = Path(args.save_macondo_json) if args.save_macondo_json else None
-        analysis = run_macondo_analysis(
-            gcg_path,
-            player=args.player,
-            macondo_bin=Path(args.macondo_bin) if args.macondo_bin else None,
-            output_json_path=save_json,
-            clock_by_turn=clock_map,
-        )
+        if args.macondo_json:
+            raw_macondo = json.loads(Path(args.macondo_json).read_text(encoding="utf-8"))
+            analysis = parse_macondo_json(raw_macondo, clock_by_turn=clock_map)
+        else:
+            save_json = Path(args.save_macondo_json) if args.save_macondo_json else None
+            analysis = run_macondo_analysis(
+                gcg_path,
+                player=args.player,
+                macondo_bin=Path(args.macondo_bin) if args.macondo_bin else None,
+                output_json_path=save_json,
+                clock_by_turn=clock_map,
+            )
 
     coaching = None
     if not args.no_llm:
@@ -184,7 +226,10 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
     )
 
     if args.annotate_gcg:
-        tag = args.tag or ("Macondo" if args.no_llm else "Macondo + Gemini")
+        default_engine_name = "MAGPIE" if engine == "magpie" else "Macondo"
+        tag = args.tag or (
+            default_engine_name if args.no_llm else f"{default_engine_name} + Gemini"
+        )
         annotate_gcg_with_analysis(game, analysis, tag=tag, coaching=coaching)
         gcg_path.write_text(write_gcg(game), encoding="utf-8")
         print(f"Annotated {gcg_path} with [{tag}] #note directives")
@@ -209,6 +254,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_val = sub.add_parser("validate", help="Replay and validate existing .gcg files.")
     p_val.add_argument("files", nargs="+", help="Path(s) to .gcg files.")
+    p_val.add_argument(
+        "--no-magpie",
+        action="store_true",
+        help="Skip strict MAGPIE .gcg validation even if the magpie binary is available.",
+    )
+    p_val.add_argument(
+        "--magpie-bin",
+        help="Path to the magpie binary (defaults to MAGPIE_BIN, PATH, or ~/src/jvc56/MAGPIE/bin/magpie).",
+    )
+    p_val.add_argument(
+        "--magpie-data-dir",
+        help="Path to MAGPIE's data directory (defaults to MAGPIE_DATA_DIR or ../data relative to binary).",
+    )
     p_val.set_defaults(func=_cmd_validate)
 
     p_ext = sub.add_parser(
@@ -287,16 +345,22 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_ana = sub.add_parser(
         "analyze",
-        help="Analyze a .gcg game with Macondo and generate a Markdown coaching report.",
+        help="Analyze a .gcg game with Macondo or MAGPIE and generate a Markdown coaching report.",
     )
     p_ana.add_argument("gcg_file", help="Path to a .gcg file.")
+    p_ana.add_argument(
+        "--engine",
+        choices=("macondo", "magpie"),
+        default="macondo",
+        help="Scrabble analysis engine to run (default: macondo).",
+    )
     p_ana.add_argument(
         "--out",
         help="Output Markdown report path (prints to stdout if omitted).",
     )
     p_ana.add_argument(
         "--player",
-        help="Restrict Macondo analysis and coaching focus to one player's .gcg nickname.",
+        help="Restrict engine analysis and coaching focus to one player's .gcg nickname.",
     )
     p_ana.add_argument(
         "--sheet-json",
@@ -315,6 +379,34 @@ def build_parser() -> argparse.ArgumentParser:
         help="Save raw Macondo analysis JSON to this path for caching or inspection.",
     )
     p_ana.add_argument(
+        "--magpie-bin",
+        help="Path to the magpie binary (defaults to MAGPIE_BIN, PATH, or ~/src/jvc56/MAGPIE/bin/magpie).",
+    )
+    p_ana.add_argument(
+        "--magpie-data-dir",
+        help="Path to MAGPIE's data directory (defaults to MAGPIE_DATA_DIR or ../data relative to binary).",
+    )
+    p_ana.add_argument(
+        "--magpie-tlim",
+        type=float,
+        default=3.0,
+        help="Per-turn time limit in seconds for MAGPIE analysis (default: 3.0).",
+    )
+    p_ana.add_argument(
+        "--magpie-threads",
+        type=int,
+        default=4,
+        help="Worker threads for MAGPIE analysis (default: 4).",
+    )
+    p_ana.add_argument(
+        "--magpie-report",
+        help="Use a precomputed MAGPIE *_report.txt file instead of re-running MAGPIE.",
+    )
+    p_ana.add_argument(
+        "--save-magpie-report",
+        help="Save raw MAGPIE analysis report text to this path for caching or inspection.",
+    )
+    p_ana.add_argument(
         "--model",
         default=DEFAULT_GEMINI_MODEL,
         help=f"Gemini model for coaching synthesis (default: {DEFAULT_GEMINI_MODEL}).",
@@ -322,7 +414,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ana.add_argument(
         "--no-llm",
         action="store_true",
-        help="Output only the deterministic Macondo Markdown tables without calling Gemini.",
+        help="Output only the deterministic engine Markdown tables without calling Gemini.",
     )
     p_ana.add_argument(
         "--annotate-gcg",
@@ -331,7 +423,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_ana.add_argument(
         "--tag",
-        help="Prefix tag for #note annotations (default: 'Macondo + Gemini', or 'Macondo' with --no-llm).",
+        help="Prefix tag for #note annotations (default: '<Engine> + Gemini', or '<Engine>' with --no-llm).",
     )
     p_ana.set_defaults(func=_cmd_analyze)
 
