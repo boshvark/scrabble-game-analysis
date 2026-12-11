@@ -17,6 +17,7 @@ from scrabble_analysis.analyze import (
     TurnAnalysis,
     _normalize_phase,
 )
+from scrabble_analysis.board import sort_rack
 from scrabble_analysis.gcg import GcgGame
 
 _EVENT_HEADER_RE = re.compile(
@@ -24,7 +25,8 @@ _EVENT_HEADER_RE = re.compile(
 )
 _UNSEEN_RE = re.compile(r"Unseen:\s*(\d+)")
 _SIM_CAND_RE = re.compile(
-    r"^\s*(\d+):\s+(.+?)\s{2,}([A-Z?]*)\s+(\d+)\s+(?:[A-Za-z*]+\s+)?"
+    r"^\s*(\d+):\s+((?:\(exch\s+[A-Z?]+\)|\(pass\)|\S+\s+\S+))\s+"
+    r"(?:([A-Z?]+)\s+)?(\d+)\s+(?:[A-Za-z*]+\s+)?"
     r"(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(\d+)"
 )
 _COMPLETE_RE = re.compile(
@@ -206,7 +208,7 @@ def parse_magpie_report(
             continue
         turn_num = int(header_m.group(1))
         header_actual = header_m.group(2).strip()
-        rack = header_m.group(3).strip()
+        rack = sort_rack(header_m.group(3).strip())
         player = header_m.group(4).strip()
 
         # Locate the Best/Actual/Diff header and rows right under the event header.
@@ -259,7 +261,7 @@ def parse_magpie_report(
             if not cm:
                 continue
             cand_move = cm.group(2).strip()
-            cand_leave = cm.group(3).strip()
+            cand_leave = sort_rack((cm.group(3) or "").strip())
             cand_score = int(cm.group(4))
             cand_wp = float(cm.group(5)) / 100.0
             cand_eq = float(cm.group(6))
@@ -286,7 +288,7 @@ def parse_magpie_report(
                 CandidatePlay(
                     move=optimal_move,
                     score=optimal_score,
-                    leave=best_row.get("Lv", ""),
+                    leave=sort_rack(best_row.get("Lv", "")),
                     win_prob=(best_wp / 100.0) if best_wp is not None else None,
                     equity=best_eq,
                     is_played=(optimal_move == played_move),
@@ -299,7 +301,7 @@ def parse_magpie_report(
                     CandidatePlay(
                         move=played_move,
                         score=played_score,
-                        leave=actual_row.get("Lv", ""),
+                        leave=sort_rack(actual_row.get("Lv", "")),
                         win_prob=(act_wp / 100.0) if act_wp is not None else None,
                         equity=act_eq,
                         is_played=True,
