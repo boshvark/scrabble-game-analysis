@@ -268,12 +268,20 @@ class TestAnalyzeAndCoach(unittest.TestCase):
         annotate_gcg_with_analysis(game, analysis, tag="Macondo + Gemini", coaching=coaching)
 
         self.assertEqual(game.events[0].notes[0], "Manual turn note.")
-        self.assertTrue(
-            any("[Macondo + Gemini] Small mistake (-1.1% win%, -2.4 eq)" in n for n in game.events[0].notes)
+        self.assertEqual(game.events[0].notes[1], "[Clock: 24:00]")
+        self.assertEqual(game.events[0].notes[2], "")
+        self.assertEqual(game.events[0].notes[3], "[Macondo + Gemini]")
+        self.assertEqual(
+            game.events[0].notes[4],
+            "Small mistake (-1.1% win%, -2.4 eq).",
         )
-        self.assertTrue(
-            any("8G GIFTEE scores 8 more" in n for n in game.events[0].notes)
+        self.assertTrue(game.events[0].notes[5].startswith("Best: 8G GIFTEE"))
+        self.assertEqual(
+            game.events[0].notes[-1],
+            "8G GIFTEE scores 8 more and sheds duplicate Es.",
         )
+        # Ensure clock is not repeated inside the engine section.
+        self.assertEqual(sum(1 for n in game.events[0].notes if "[Clock:" in n), 1)
         self.assertEqual(game.notes[0], "Manual end note.")
         self.assertEqual(game.notes[1], "")
         self.assertEqual(game.notes[2], "=== Game Summary (Macondo) ===")
@@ -340,7 +348,10 @@ class TestAnalyzeAndCoach(unittest.TestCase):
         # Raw .gcg event line must keep the dot.
         self.assertIn(">MikeThelen: ACEEMNT E5 CEM.NTA +44 44", serialized)
         # Human-readable inline note and end-of-game breakdown must parenthesize the E.
-        self.assertIn("#note [Macondo + Gemini] Optimal. Played E5 CEM(E)NTA (44, 0.0% win% loss).", serialized)
+        self.assertIn(
+            "#note [Macondo + Gemini]\n#note Optimal. Played E5 CEM(E)NTA (44, 0.0% win% loss).",
+            serialized,
+        )
         self.assertIn("E5 CEM(E)NTA", "\n".join(game.notes))
         # Player 2's first play (ply 2) must be numbered Turn 1 in full-turn notation.
         self.assertIn("#note 1     MikeThelen", serialized)

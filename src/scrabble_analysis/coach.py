@@ -544,57 +544,133 @@ def generate_coaching_report(
     return render_coaching_markdown(analysis, game=game, coaching=coaching)
 
 
-def _format_turn_engine_note(
+def _format_turn_clock_note(turn: TurnAnalysis) -> Optional[str]:
+    """Format the standalone [Clock: ...] #note line for a turn, or None if unavailable."""
+    if turn.clock_remaining_seconds is None:
+        return None
+    clock_str = format_clock_mmss(turn.clock_remaining_seconds)
+    if turn.in_time_trouble:
+        return f"[Clock: {clock_str}, TIME TROUBLE]"
+    return f"[Clock: {clock_str}]"
+
+
+def _format_turn_engine_notes(
     turn: TurnAnalysis,
     tag: str,
     *,
     board: Optional[Board] = None,
-) -> str:
-    """Format the concise inline engine-metrics #note line for a single turn."""
-    prefix = f"[{tag}]"
-    clock_suffix = ""
-    if turn.clock_remaining_seconds is not None:
-        clock_str = format_clock_mmss(turn.clock_remaining_seconds)
-        clock_suffix = (
-            f" [Clock: {clock_str}, TIME TROUBLE]"
-            if turn.in_time_trouble
-            else f" [Clock: {clock_str}]"
-        )
-
+    coaching_note: Optional[str] = None,
+) -> List[str]:
+    """Format multi-line per-turn #note lines for one engine without clock info."""
+    lines: List[str] = [f"[{tag}]"]
     played_disp = format_move_with_playthrough(turn.played_move, board)
     if turn.was_optimal:
-        return (
-            f"{prefix} Optimal. Played {played_disp} ({turn.played_score}, 0.0% win% loss)."
-            f"{clock_suffix}"
+        lines.append(
+            f"Optimal. Played {played_disp} ({turn.played_score}, 0.0% win% loss)."
+        )
+    else:
+        metrics: List[str] = []
+        if turn.win_prob_loss is not None and turn.phase != "Endgame":
+            metrics.append(f"-{turn.win_prob_loss * 100:.1f}% win%")
+        eq_loss = _equity_loss(turn)
+        if eq_loss is not None and turn.phase not in ("Endgame", "PEG"):
+            metrics.append(f"-{eq_loss:.1f} eq")
+        if turn.spread_loss is not None:
+            metrics.append(f"-{turn.spread_loss:g} spread")
+        metric_str = f" ({', '.join(metrics)})" if metrics else ""
+
+        opt_play = _find_play(turn, turn.optimal_move)
+        opt_disp = format_move_with_playthrough(turn.optimal_move, board)
+        best_str = (
+            _format_candidate_brief(opt_play, board=board)
+            if opt_play is not None
+            else f"{opt_disp} ({turn.optimal_score})"
         )
 
-    metrics: List[str] = []
-    if turn.win_prob_loss is not None and turn.phase != "Endgame":
-        metrics.append(f"-{turn.win_prob_loss * 100:.1f}% win%")
-    eq_loss = _equity_loss(turn)
-    if eq_loss is not None and turn.phase not in ("Endgame", "PEG"):
-        metrics.append(f"-{eq_loss:.1f} eq")
-    if turn.spread_loss is not None:
-        metrics.append(f"-{turn.spread_loss:g} spread")
-    metric_str = f" ({', '.join(metrics)})" if metrics else ""
+        lines.append(f"{turn.mistake_size.title()} mistake{metric_str}.")
+        lines.append(f"Best: {best_str}.")
 
-    opt_play = _find_play(turn, turn.optimal_move)
-    opt_disp = format_move_with_playthrough(turn.optimal_move, board)
-    best_str = (
-        _format_candidate_brief(opt_play, board=board)
-        if opt_play is not None
-        else f"{opt_disp} ({turn.optimal_score})"
+        alts = _better_alternatives(turn, limit=2)
+        if alts:
+            alt_list = ", ".join(_format_candidate_brief(a, board=board) for a in alts)
+            lines.append(f"Alt: {alt_list}.")
+
+    if coaching_note:
+        lines.append(coaching_note)
+    return lines
+
+
+def _strip_turn_auto_notes(notes: List[str], tag: str) -> List[str]:
+    """Remove previously generated [tag] per-turn notes while preserving manual notes, clock, and other engines."""
+    tag_header = f"[{tag}]"
+    legacy_prefix = f"[{tag}] "
+    cleaned: List[str] = []
+    in_tag_section = False
+    for line in notes:
+        stripped = line.strip()
+        if stripped == tag_header:
+            while cleaned and not cleaned[-1].strip():
+                cleaned.pop()
+            in_tag_section = True
+            continue
+        if stripped.startswith(legacy_prefix):
+            continue
+        if in_tag_section:
+            if not stripped:
+                in_tag_section = False
+                continue
+            if stripped.startswith("[") and stripped.endswith("]"):
+                in_tag_section = False
+                if cleaned and cleaned[-1].strip():
+                    cleaned.append("")
+                cleaned.append(line)
+                continue
+            continue
+        if not stripped and (not cleaned or not cleaned[-1].strip()):
+            continue
+        cleaned.append(line)
+    while cleaned and not cleaned[-1].strip():
+        cleaned.pop()
+    return cleaned
+
+
+def _upsert_turn_clock_note(notes: List[str], clock_note: Optional[str]) -> List[str]:
+    """Place a single [Clock: ...] #note ahead of engine sections when clock info is available."""
+    if clock_note is None:
+        return notes
+    # Remove any prior [Clock: ...] line and collapse orphaned blank lines.
+    without_clock: List[str] = []
+    for line in notes:
+        stripped = line.strip()
+        if stripped.startswith("[Clock:"):
+            continue
+        if not stripped and (not without_clock or not without_clock[-1].strip()):
+            continue
+        without_clock.append(line)
+    while without_clock and not without_clock[-1].strip():
+        without_clock.pop()
+
+    # Insert [Clock: ...] immediately before the first [Engine] section, or at the end.
+    first_engine_idx = next(
+        (
+            i
+            for i, line in enumerate(without_clock)
+            if line.strip().startswith("[") and line.strip().endswith("]")
+        ),
+        len(without_clock),
     )
+    before = list(without_clock[:first_engine_idx])
+    while before and not before[-1].strip():
+        before.pop()
+    after = list(without_clock[first_engine_idx:])
+    while after and not after[0].strip():
+        after.pop(0)
 
-    alts = _better_alternatives(turn, limit=2)
-    alt_str = ""
-    if alts:
-        alt_str = "; Alt: " + ", ".join(_format_candidate_brief(a, board=board) for a in alts)
-
-    return (
-        f"{prefix} {turn.mistake_size.title()} mistake{metric_str}. "
-        f"Best: {best_str}{alt_str}.{clock_suffix}"
-    )
+    result = before + [clock_note]
+    if after:
+        result.append("")
+        result.extend(after)
+    return result
 
 
 def _is_summary_block_line(stripped: str) -> bool:
@@ -775,7 +851,7 @@ def annotate_gcg_with_analysis(
             turn_counter += 1
             turn_to_event_idx[turn_counter] = idx
         # Strip any prior auto-generated notes with this tag while keeping manual notes.
-        ev.notes = _strip_auto_notes(ev.notes, tag)
+        ev.notes = _strip_turn_auto_notes(ev.notes, tag)
 
     for turn in analysis.turns:
         ev_idx = turn_to_event_idx.get(turn.turn_number)
@@ -783,9 +859,24 @@ def annotate_gcg_with_analysis(
             continue
         ev = game.events[ev_idx]
         board = boards.get(turn.turn_number)
-        ev.notes.append(_format_turn_engine_note(turn, tag, board=board))
-        if coaching is not None and turn.turn_number in coaching.turn_notes:
-            ev.notes.append(f"[{tag}] {coaching.turn_notes[turn.turn_number]}")
+        clock_note = _format_turn_clock_note(turn)
+        ev.notes = _upsert_turn_clock_note(ev.notes, clock_note)
+        if ev.notes and ev.notes[-1].strip():
+            # Insert an empty #note separator before each engine section when prior notes exist.
+            ev.notes.append("")
+        coaching_note = (
+            coaching.turn_notes.get(turn.turn_number)
+            if coaching is not None
+            else None
+        )
+        ev.notes.extend(
+            _format_turn_engine_notes(
+                turn,
+                tag,
+                board=board,
+                coaching_note=coaching_note,
+            )
+        )
 
     game.notes = _strip_auto_notes(game.notes, tag)
     if game.notes and game.notes[-1].strip():

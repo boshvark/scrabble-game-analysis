@@ -213,6 +213,7 @@ class MagpieTests(unittest.TestCase):
 
         # Re-annotating with MAGPIE must be idempotent and keep Macondo intact.
         before_notes = list(game.notes)
+        before_ev_notes = list(game.events[1].notes)
         annotate_gcg_with_analysis(
             game,
             magpie_analysis,
@@ -220,6 +221,10 @@ class MagpieTests(unittest.TestCase):
             coaching=magpie_coaching,
         )
         self.assertEqual(game.notes, before_notes)
+        self.assertEqual(game.events[1].notes, before_ev_notes)
+        self.assertIn("[MAGPIE + Gemini]", game.events[1].notes)
+        self.assertIn("Best: 9D LOITER (28, lv A).", game.events[1].notes)
+        self.assertIn("MAGPIE turn 1 note.", game.events[1].notes)
 
         # Re-annotating with Macondo must replace Macondo summary while keeping MAGPIE intact.
         macondo_coaching = CoachingNarrative(high_level_summary="New Macondo summary.")
