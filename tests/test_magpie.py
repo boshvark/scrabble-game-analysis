@@ -87,6 +87,26 @@ class MagpieTests(unittest.TestCase):
         self.assertEqual(summary.medium_mistakes, 1)
         self.assertEqual(summary.large_mistakes, 1)
         self.assertAlmostEqual(summary.mistake_index, 4.10, places=2)
+        self.assertIsNone(summary.available_bingos)
+
+    def test_endgame_spread_loss_with_zero_wpl_not_optimal(self) -> None:
+        """Verify endgame turns with 0% win% loss but positive spread loss are not marked optimal."""
+        report = """--- Event 25: 12B COU(PE) CIOTU (MikeThelen) ---
+Unseen: 2  Spread: -115
+        R  Mv           Lv  S   Spr   Wp     Eq     StEq   Mist
+Best    1  N10 CU(N)IT  O   26  -104  0.00   26.00  26.00  -
+Actual  2  12B COU(PE)  IT  18  -115  0.00   18.00  18.00  -
+Diff    -  -            -   8   11    0.00   8.00   8.00   -
+
+=== Analysis Complete: player=0 turns=1 wpl=0.00 eql=8.00 aeql=8.00 small=0 medium=0 large=0 mi=0.00 ===
+"""
+        analysis = parse_magpie_report(report)
+        self.assertEqual(len(analysis.turns), 1)
+        t = analysis.turns[0]
+        self.assertFalse(t.was_optimal)
+        self.assertEqual(t.spread_loss, 11)
+        self.assertEqual(analysis.summaries[0].optimal_moves, 0)
+        self.assertIsNone(analysis.summaries[0].available_bingos)
 
     def test_backfill_opponent_endgame_racks(self) -> None:
         """Verify empty-bag opponent partial racks and passes are backfilled from final unplayed tiles."""

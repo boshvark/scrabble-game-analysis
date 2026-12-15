@@ -78,7 +78,7 @@ class PlayerSummary:
     large_mistakes: int = 0
     mistake_index: float = 0.0
     estimated_elo: Optional[int] = None
-    available_bingos: int = 0
+    available_bingos: Optional[int] = None
 
 
 @dataclass(frozen=True)

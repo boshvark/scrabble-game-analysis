@@ -251,7 +251,11 @@ def parse_magpie_report(
         mistake_size = _parse_mistake_label(diff_row.get("Mist", ""))
         was_optimal = mistake_size == "NONE" and (
             played_move == optimal_move
-            or (win_prob_loss is not None and win_prob_loss <= 1e-6)
+            or (
+                (spread_loss is None or spread_loss == 0)
+                and win_prob_loss is not None
+                and win_prob_loss <= 1e-6
+            )
         )
 
         # Parse top simulated candidates (midgame) or Best/Actual rows (endgame/PEG).
@@ -397,7 +401,7 @@ def parse_magpie_report(
                 large_mistakes=large,
                 mistake_index=mi,
                 estimated_elo=None,
-                available_bingos=0,
+                available_bingos=None,
             )
         )
 

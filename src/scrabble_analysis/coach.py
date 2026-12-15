@@ -23,6 +23,7 @@ Avoid beginner advice. Focus on concrete Scrabble strategy:
 - Board geometry, opening/closing triple-word lanes, and score-aware play.
 - Pre-endgame (PEG) and endgame tempo, spread preservation, and tile tracking.
 - Time management: whenever clock_remaining / in_time_trouble are present, explicitly note whether mistakes occurred in time trouble (<= 3:00 left) or after burning heavy clock time.
+- Unchallenged phonies in MAGPIE: if a played move ends with an asterisk (e.g., "N1 SuNSAFE*") and has a score of 0, it means the player played an unchallenged phony that stayed on the board, and MAGPIE evaluated it as if a perfect opponent had challenged it off (0 points, lost turn). Explain it as a risky unchallenged phony rather than calling it a "zero-score dead turn" or "blocked play".
 
 Tone and calibration:
 - Be candid, objective, and matter-of-fact, like a peer reviewing a game over the board.
@@ -287,11 +288,12 @@ def render_deterministic_summary(
         lines.append("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |")
         for s in analysis.summaries:
             elo = str(s.estimated_elo) if s.estimated_elo is not None else "-"
+            bingos = str(s.available_bingos) if s.available_bingos is not None else "-"
             lines.append(
                 f"| {s.player} | {s.turns_played} | {s.optimal_moves} | "
                 f"{s.avg_win_prob_loss * 100:.1f}% | "
                 f"{s.small_mistakes}/{s.medium_mistakes}/{s.large_mistakes} | "
-                f"{s.mistake_index:.2f} | {elo} | {s.available_bingos} |"
+                f"{s.mistake_index:.2f} | {elo} | {bingos} |"
             )
         lines.append("")
 
@@ -507,14 +509,19 @@ def render_coaching_markdown(
         opt_disp = format_move_with_playthrough(t.optimal_move, board)
         loss_str = _format_loss(t)
         eq_loss = _equity_loss(t)
-        eq_str = f", -{eq_loss:.1f} eq" if eq_loss is not None and not t.was_optimal else ""
+        eq_str = (
+            f", {-eq_loss:+.1f} eq"
+            if eq_loss is not None and not t.was_optimal and abs(eq_loss) >= 0.05
+            else ""
+        )
         clock_part = (
             f" | Clock: {format_clock_mmss(t.clock_remaining_seconds)}"
             + (" (Time Trouble)" if t.in_time_trouble else "")
             if t.clock_remaining_seconds is not None
             else ""
         )
-        sev = "Optimal" if t.was_optimal else f"{t.mistake_size.title()} ({loss_str}{eq_str})"
+        sev_label = "Suboptimal" if t.mistake_size == "NONE" else t.mistake_size.title()
+        sev = "Optimal" if t.was_optimal else f"{sev_label} ({loss_str}{eq_str})"
         lines.append(
             f"- **Turn {disp_turn} (`{t.rack}` — {sev}{clock_part}):** "
             f"Played `{played_disp}` ({t.played_score}) vs. Optimal `{opt_disp}` ({t.optimal_score}). {note}"
@@ -573,9 +580,9 @@ def _format_turn_engine_notes(
         if turn.win_prob_loss is not None and turn.phase != "Endgame":
             metrics.append(f"-{turn.win_prob_loss * 100:.1f}% win%")
         eq_loss = _equity_loss(turn)
-        if eq_loss is not None and turn.phase not in ("Endgame", "PEG"):
-            metrics.append(f"-{eq_loss:.1f} eq")
-        if turn.spread_loss is not None:
+        if eq_loss is not None and turn.phase not in ("Endgame", "PEG") and abs(eq_loss) >= 0.05:
+            metrics.append(f"{-eq_loss:+.1f} eq")
+        if turn.spread_loss is not None and turn.spread_loss > 0:
             metrics.append(f"-{turn.spread_loss:g} spread")
         metric_str = f" ({', '.join(metrics)})" if metrics else ""
 
@@ -587,7 +594,10 @@ def _format_turn_engine_notes(
             else f"{opt_disp} ({turn.optimal_score})"
         )
 
-        lines.append(f"{turn.mistake_size.title()} mistake{metric_str}.")
+        if turn.mistake_size == "NONE":
+            lines.append(f"Suboptimal{metric_str}.")
+        else:
+            lines.append(f"{turn.mistake_size.title()} mistake{metric_str}.")
         lines.append(f"Best: {best_str}.")
 
         alts = _better_alternatives(turn, limit=2)
@@ -778,12 +788,13 @@ def _build_end_summary_notes(
         lines.append("-" * 74)
         for s in analysis.summaries:
             elo = str(s.estimated_elo) if s.estimated_elo is not None else "-"
+            bingos = str(s.available_bingos) if s.available_bingos is not None else "-"
             sml = f"{s.small_mistakes}/{s.medium_mistakes}/{s.large_mistakes}"
             avg_loss = f"{s.avg_win_prob_loss * 100:.1f}%"
             lines.append(
                 f"{s.player:<16} {s.turns_played:<6} {s.optimal_moves:<5} "
                 f"{avg_loss:<11} {sml:<8} "
-                f"{s.mistake_index:<8.2f} {elo:<7} {s.available_bingos}"
+                f"{s.mistake_index:<8.2f} {elo:<7} {bingos}"
             )
 
     lines.append("")
