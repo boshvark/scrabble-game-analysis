@@ -376,13 +376,13 @@ class TestAnalyzeAndCoach(unittest.TestCase):
             ),
             "Missed 13I JEF(E)S and 14J F(E)UED.",
         )
-        # Do not alter unrelated rack strings containing a substring.
+        # Do not alter unrelated rack strings or already-correct parenthesized words.
         self.assertEqual(
             _repair_mangled_playthrough_words(
-                "Played VOI(D) off HINOOVV.",
-                ["H11 (R)HINO"],
+                "Played VOI(D) off HINOOVV vs. D11 (N)ITID and A7 BOEU(F).",
+                ["H11 (R)HINO", "D11 (N)ITID", "A7 BOEU(F)"],
             ),
-            "Played VOI(D) off HINOOVV.",
+            "Played VOI(D) off HINOOVV vs. D11 (N)ITID and A7 BOEU(F).",
         )
 
 

@@ -466,7 +466,13 @@ def _repair_mangled_playthrough_words(
             ).upper()
             if len(variant) < 4 or variant in all_plain_words:
                 continue
-            repaired = re.sub(rf"\b{re.escape(variant)}\b", word, repaired, flags=re.IGNORECASE)
+            # Use negative lookarounds including parentheses so already-correct '(N)ITID' is never re-matched.
+            repaired = re.sub(
+                rf"(?<![A-Za-z()]){re.escape(variant)}(?![A-Za-z()])",
+                word,
+                repaired,
+                flags=re.IGNORECASE,
+            )
     return repaired
 
 
