@@ -1,7 +1,8 @@
-"""Woogles-style SVG Scrabble board and rack renderer for Markdown coaching reports."""
+"""Woogles-style SVG Scrabble board, rack, played-move overlay, and unseen-tiles renderer."""
 
 from __future__ import annotations
 
+from collections import Counter
 from html import escape
 from pathlib import Path
 import re
@@ -12,6 +13,7 @@ from scrabble_analysis.board import (
     BOARD_SIZE,
     DOUBLE_LETTER,
     DOUBLE_WORD,
+    LETTER_DISTRIBUTION,
     LETTER_VALUES,
     TRIPLE_LETTER,
     TRIPLE_WORD,
@@ -19,10 +21,11 @@ from scrabble_analysis.board import (
     Direction,
     Placement,
     parse_coord,
+    sort_rack,
 )
 from scrabble_analysis.gcg import EventKind, GcgGame
 
-# Define Woogles-inspired board and tile colors.
+# Define Woogles-inspired board, tile, and overlay colors.
 _COLOR_BG = "#FFFFFF"
 _COLOR_GRID_LINE = "#BDBDBD"
 _COLOR_BORDER = "#9E9E9E"
@@ -43,7 +46,11 @@ _COLOR_HIGHLIGHT_FG = "#222222"
 _COLOR_HIGHLIGHT_BLANK_CIRCLE = "#FFF3C4"
 _COLOR_HIGHLIGHT_BLANK_FG = "#222222"
 
+_COLOR_PLAYED_RED = "#C0392B"
+_COLOR_PLAYED_TEXT = "#8B1A1A"
+
 _COL_LABELS = "ABCDEFGHIJKLMNO"
+_VOWELS = frozenset("AEIOU")
 
 
 def move_slug(move_desc: str) -> str:
@@ -61,6 +68,12 @@ def move_slug(move_desc: str) -> str:
         word = re.sub(r"[^A-Za-z0-9]", "", parts[1])
         return f"{coord}-{word}"
     return re.sub(r"[^A-Za-z0-9]+", "-", cleaned).strip("-") or "move"
+
+
+def compute_unseen_tiles(pre_board: Board, rack: str) -> str:
+    """Return the sorted string of unseen tiles from the player's perspective before a turn."""
+    unseen_counts = Counter(LETTER_DISTRIBUTION) - pre_board.tile_counts() - Counter(rack)
+    return sort_rack("".join(ch * n for ch, n in unseen_counts.items() if n > 0))
 
 
 def apply_move_to_board(
@@ -185,28 +198,109 @@ def _render_tile_svg(
     return elems
 
 
+def _render_played_overlay_svg(
+    x: float,
+    y: float,
+    size: float,
+    tile: str,
+) -> List[str]:
+    """Render a transparent red dotted outline with a small top-right red letter badge."""
+    radius = round(size * 0.12, 2)
+    elems = [
+        f'<rect x="{x:.1f}" y="{y:.1f}" width="{size:.1f}" height="{size:.1f}" '
+        f'rx="{radius}" ry="{radius}" fill="none" '
+        f'stroke="{_COLOR_PLAYED_RED}" stroke-width="1.7" stroke-dasharray="2.5,1.8" />'
+    ]
+    badge_sz = 11.0
+    bx = x + size - badge_sz - 1.0
+    by = y + 1.0
+    if tile.islower():
+        # Render a circled red badge when the played tile is a blank.
+        bcx = bx + badge_sz / 2.0
+        bcy = by + badge_sz / 2.0
+        elems.append(
+            f'<circle cx="{bcx:.1f}" cy="{bcy:.1f}" r="{badge_sz / 2.0:.1f}" '
+            f'fill="#FFFFFF" stroke="{_COLOR_PLAYED_RED}" stroke-width="1.2" />'
+        )
+        elems.append(
+            f'<text x="{bcx:.1f}" y="{bcy + 2.8:.1f}" text-anchor="middle" '
+            f'font-family="SF Pro Display, Segoe UI, Helvetica Neue, Arial, sans-serif" '
+            f'font-weight="700" font-size="8.2" fill="{_COLOR_PLAYED_RED}">'
+            f'{escape(tile.upper())}</text>'
+        )
+    else:
+        elems.append(
+            f'<rect x="{bx:.1f}" y="{by:.1f}" width="{badge_sz:.1f}" height="{badge_sz:.1f}" '
+            f'rx="2.2" fill="{_COLOR_PLAYED_RED}" />'
+        )
+        elems.append(
+            f'<text x="{bx + badge_sz / 2.0:.1f}" y="{by + 8.4:.1f}" text-anchor="middle" '
+            f'font-family="SF Pro Display, Segoe UI, Helvetica Neue, Arial, sans-serif" '
+            f'font-weight="700" font-size="8.2" fill="#FFFFFF">'
+            f'{escape(tile.upper())}</text>'
+        )
+    return elems
+
+
 def render_board_svg(
     board: Board,
     *,
     highlight_coords: Optional[Set[Tuple[int, int]]] = None,
+    played_overlay: Optional[Dict[Tuple[int, int], str]] = None,
+    optimal_label: Optional[str] = None,
+    played_label: Optional[str] = None,
     rack: Optional[str] = None,
+    unseen_tiles: Optional[str] = None,
     cell_size: int = 30,
 ) -> str:
-    """Render a 15x15 Scrabble board (and optional rack row below) as a standalone SVG string."""
+    """Render a 15x15 Scrabble board with optional played-move overlay, legend, rack, and unseen tiles."""
     highlights = highlight_coords or set()
+    overlay = played_overlay or {}
     margin_left = 26
     margin_top = 24
     margin_right = 12
-    margin_bottom = 14
     grid_px = BOARD_SIZE * cell_size
+
+    has_legend = bool(optimal_label or played_label)
+    legend_h = 24 if has_legend else 0
 
     rack_clean = (rack or "").strip()
     rack_tile_size = round(cell_size * 1.28)
     rack_gap = 6
-    rack_section_h = (rack_tile_size + 24) if rack_clean else 0
+    rack_section_h = (rack_tile_size + 16) if rack_clean else 0
 
+    unseen_lines: List[str] = []
+    unseen_header = ""
+    unseen_box_h = 0
+    if unseen_tiles is not None:
+        n_unseen = len(unseen_tiles)
+        n_vowels = sum(1 for ch in unseen_tiles if ch in _VOWELS)
+        n_blanks = unseen_tiles.count("?")
+        n_cons = n_unseen - n_vowels - n_blanks
+        bag_cnt = max(0, n_unseen - 7)
+        opp_cnt = min(7, n_unseen)
+        unseen_header = (
+            f"Unseen ({n_unseen}: {bag_cnt} in bag, {opp_cnt} opp) — {n_vowels}V / {n_cons}C"
+            + (f" / {n_blanks}?" if n_blanks else "")
+        )
+        per_line = 24
+        unseen_lines = [
+            " ".join(unseen_tiles[i : i + per_line])
+            for i in range(0, len(unseen_tiles), per_line)
+        ] or ["(none)"]
+        unseen_box_h = 26 + len(unseen_lines) * 18 + 10
+
+    bottom_pad = 12
+    extra_h = (
+        (10 if (has_legend or rack_clean or unseen_box_h) else 0)
+        + legend_h
+        + rack_section_h
+        + (10 if (unseen_box_h and (rack_clean or has_legend)) else 0)
+        + unseen_box_h
+        + bottom_pad
+    )
     total_w = margin_left + grid_px + margin_right
-    total_h = margin_top + grid_px + margin_bottom + rack_section_h
+    total_h = margin_top + grid_px + extra_h
 
     lines: List[str] = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {total_w} {total_h}" '
@@ -250,7 +344,7 @@ def render_board_svg(
         f'fill="none" stroke="{_COLOR_BORDER}" stroke-width="1.5" />'
     )
 
-    # Render placed tiles slightly inset so grid lines remain crisp.
+    # Render committed purple tiles and gold optimal tiles.
     inset = 1.0
     tile_px = cell_size - 2 * inset
     for r in range(BOARD_SIZE):
@@ -270,12 +364,52 @@ def render_board_svg(
                 )
             )
 
-    # Render the optional rack row centered beneath the board in Woogles purple.
+    # Overlay the actual played move as a transparent red dotted outline with top-right letter badges.
+    for (r, c), ch in sorted(overlay.items()):
+        tx = margin_left + c * cell_size + inset
+        ty = margin_top + r * cell_size + inset
+        lines.extend(_render_played_overlay_svg(tx, ty, tile_px, ch))
+
+    cursor_y = margin_top + grid_px + 10
+
+    # Render optional 1-line legend comparing Optimal and Played moves.
+    if has_legend:
+        leg_y = cursor_y + 12
+        if optimal_label:
+            lines.append(
+                f'<rect x="{margin_left + 12}" y="{leg_y - 10}" width="11" height="11" '
+                f'rx="2" fill="{_COLOR_HIGHLIGHT_BG}" />'
+            )
+            lines.append(
+                f'<text x="{margin_left + 28}" y="{leg_y}" '
+                f'font-family="SF Pro Display, Segoe UI, Helvetica Neue, Arial, sans-serif" '
+                f'font-size="12" font-weight="600" fill="{_COLOR_COORD_TEXT}">'
+                f'Optimal: {escape(optimal_label)}</text>'
+            )
+        if played_label:
+            mid_x = margin_left + grid_px * 0.52
+            lines.append(
+                f'<rect x="{mid_x:.1f}" y="{leg_y - 10}" width="11" height="11" rx="2" '
+                f'fill="none" stroke="{_COLOR_PLAYED_RED}" stroke-width="1.4" stroke-dasharray="2.2,1.3" />'
+            )
+            lines.append(
+                f'<rect x="{mid_x + 5.5:.1f}" y="{leg_y - 9.5}" width="5" height="5" '
+                f'rx="1" fill="{_COLOR_PLAYED_RED}" />'
+            )
+            lines.append(
+                f'<text x="{mid_x + 16:.1f}" y="{leg_y}" '
+                f'font-family="SF Pro Display, Segoe UI, Helvetica Neue, Arial, sans-serif" '
+                f'font-size="12" font-weight="600" fill="{_COLOR_PLAYED_TEXT}">'
+                f'Played: {escape(played_label)}</text>'
+            )
+        cursor_y += legend_h
+
+    # Render the optional rack row centered beneath the board/legend in Woogles purple.
     if rack_clean:
         n_tiles = len(rack_clean)
         rack_w = n_tiles * rack_tile_size + max(0, n_tiles - 1) * rack_gap
         start_x = margin_left + (grid_px - rack_w) / 2.0
-        rack_y = margin_top + grid_px + 18
+        rack_y = cursor_y + 6
         for idx, ch in enumerate(rack_clean):
             tx = start_x + idx * (rack_tile_size + rack_gap)
             lines.extend(
@@ -286,6 +420,27 @@ def render_board_svg(
                     ch,
                     highlighted=False,
                 )
+            )
+        cursor_y += rack_section_h
+
+    # Render the optional unseen-tiles card underneath the rack.
+    if unseen_box_h:
+        box_y = cursor_y + (6 if (rack_clean or has_legend) else 0)
+        lines.append(
+            f'<rect x="{margin_left}" y="{box_y}" width="{grid_px}" height="{unseen_box_h}" '
+            f'rx="6" fill="#F7F7FA" stroke="#E0E0E8" stroke-width="1" />'
+        )
+        lines.append(
+            f'<text x="{margin_left + 12}" y="{box_y + 18}" '
+            f'font-family="SF Pro Display, Segoe UI, Helvetica Neue, Arial, sans-serif" '
+            f'font-size="11.5" font-weight="700" fill="#444455">{escape(unseen_header)}</text>'
+        )
+        for idx, uline in enumerate(unseen_lines):
+            uy = box_y + 38 + idx * 18
+            lines.append(
+                f'<text x="{margin_left + 12}" y="{uy}" '
+                f'font-family="SF Mono, Menlo, Consolas, monospace" '
+                f'font-size="12.5" font-weight="600" fill="#222233">{escape(uline)}</text>'
             )
 
     lines.append("</svg>")
@@ -359,11 +514,22 @@ def generate_game_board_svgs(
         svg_path = boards_dir / filename
         if not svg_path.exists():
             opt_board, opt_coords = apply_move_to_board(pre_board, t.optimal_move)
+            play_board, play_coords = apply_move_to_board(pre_board, t.played_move)
+            played_overlay = {
+                pos: ch
+                for pos in play_coords
+                if (ch := play_board.get(pos[0], pos[1])) is not None
+            }
+            unseen = compute_unseen_tiles(pre_board, t.rack)
             svg_path.write_text(
                 render_board_svg(
                     opt_board,
                     highlight_coords=opt_coords,
+                    played_overlay=played_overlay,
+                    optimal_label=f"{t.optimal_move} ({t.optimal_score})",
+                    played_label=f"{t.played_move} ({t.played_score})",
                     rack=t.rack,
+                    unseen_tiles=unseen,
                 ),
                 encoding="utf-8",
             )

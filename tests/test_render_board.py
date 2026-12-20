@@ -12,6 +12,7 @@ from scrabble_analysis.coach import CoachingNarrative, render_coaching_markdown
 from scrabble_analysis.gcg import parse_gcg
 from scrabble_analysis.render_board import (
     apply_move_to_board,
+    compute_unseen_tiles,
     generate_game_board_svgs,
     move_slug,
     render_board_svg,
@@ -28,15 +29,22 @@ class RenderBoardTests(unittest.TestCase):
         svg = render_board_svg(
             board,
             highlight_coords={(7, 3), (7, 4), (7, 5), (7, 6), (7, 7)},
+            played_overlay={(6, 4): "C", (7, 4): "m"},
+            optimal_label="8D WEIRd (24)",
+            played_label="E7 Cm (10)",
             rack="?ACEMNT",
+            unseen_tiles=compute_unseen_tiles(board, "?ACEMNT"),
         )
         self.assertTrue(svg.startswith("<svg "))
         self.assertIn("</svg>", svg)
-        # Verify gold highlight color and purple rack tiles both appear.
+        # Verify gold highlight color, purple rack tiles, red played outline, and unseen card all appear.
         self.assertIn("#ECA800", svg)
         self.assertIn("#5D2382", svg)
-        # Verify circled blank elements appear for both board blank 'd' and rack '?'.
-        self.assertGreaterEqual(svg.count("<circle "), 2)
+        self.assertIn("#C0392B", svg)
+        self.assertIn("stroke-dasharray=\"2.5,1.8\"", svg)
+        self.assertIn("Unseen (88:", svg)
+        # Verify circled blank elements appear for board blank 'd', rack '?', and played blank 'm'.
+        self.assertGreaterEqual(svg.count("<circle "), 3)
         self.assertIn(">D</text>", svg)
 
     def test_move_slug_and_apply_move_to_board(self) -> None:
