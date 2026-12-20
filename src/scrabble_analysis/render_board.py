@@ -495,7 +495,7 @@ def generate_game_board_svgs(
     final_svg_path = boards_dir / "final.svg"
     if not final_svg_path.exists():
         final_svg_path.write_text(
-            render_board_svg(final_board, highlight_coords=last_play_coords),
+            render_board_svg(final_board),
             encoding="utf-8",
         )
     final_rel = f"{relative_prefix}/final.svg"
