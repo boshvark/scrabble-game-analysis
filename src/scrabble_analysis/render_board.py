@@ -76,6 +76,37 @@ def compute_unseen_tiles(pre_board: Board, rack: str) -> str:
     return sort_rack("".join(ch * n for ch, n in unseen_counts.items() if n > 0))
 
 
+def compute_move_leave(pre_board: Board, rack: str, move_desc: str) -> str:
+    """Return the sorted leave remaining in rack after making move_desc on pre_board."""
+    if not rack:
+        return ""
+    cleaned = move_desc.strip().rstrip("*")
+    exch_m = re.match(r"^\(exch\s+([A-Za-z?]+)\)$", cleaned, flags=re.IGNORECASE)
+    used: Counter[str] = Counter()
+    if exch_m:
+        used.update(exch_m.group(1).upper())
+    elif cleaned.lower() not in ("(pass)", "pass", "-"):
+        new_board, placed = apply_move_to_board(pre_board, move_desc)
+        for r, c in placed:
+            ch = new_board.get(r, c)
+            if ch is not None:
+                used["?" if ch.islower() else ch.upper()] += 1
+    rem = Counter(rack) - used
+    return sort_rack("".join(ch * n for ch, n in rem.items() if n > 0))
+
+
+def format_move_legend_label(
+    pre_board: Board,
+    rack: str,
+    move_desc: str,
+    score: int,
+) -> str:
+    """Format a legend entry like 'I7 JOE (29) [IIPT]' (omitting brackets when leave is empty)."""
+    leave = compute_move_leave(pre_board, rack, move_desc)
+    leave_part = f" [{leave}]" if leave else ""
+    return f"{move_desc} ({score}){leave_part}"
+
+
 def apply_move_to_board(
     board: Board,
     move_desc: str,
@@ -377,17 +408,17 @@ def render_board_svg(
         leg_y = cursor_y + 12
         if optimal_label:
             lines.append(
-                f'<rect x="{margin_left + 12}" y="{leg_y - 10}" width="11" height="11" '
+                f'<rect x="{margin_left + 8}" y="{leg_y - 10}" width="11" height="11" '
                 f'rx="2" fill="{_COLOR_HIGHLIGHT_BG}" />'
             )
             lines.append(
-                f'<text x="{margin_left + 28}" y="{leg_y}" '
+                f'<text x="{margin_left + 24}" y="{leg_y}" '
                 f'font-family="SF Pro Display, Segoe UI, Helvetica Neue, Arial, sans-serif" '
-                f'font-size="12" font-weight="600" fill="{_COLOR_COORD_TEXT}">'
+                f'font-size="11.5" font-weight="600" fill="{_COLOR_COORD_TEXT}">'
                 f'Optimal: {escape(optimal_label)}</text>'
             )
         if played_label:
-            mid_x = margin_left + grid_px * 0.52
+            mid_x = margin_left + grid_px * 0.51
             lines.append(
                 f'<rect x="{mid_x:.1f}" y="{leg_y - 10}" width="11" height="11" rx="2" '
                 f'fill="none" stroke="{_COLOR_PLAYED_RED}" stroke-width="1.4" stroke-dasharray="2.2,1.3" />'
@@ -399,7 +430,7 @@ def render_board_svg(
             lines.append(
                 f'<text x="{mid_x + 16:.1f}" y="{leg_y}" '
                 f'font-family="SF Pro Display, Segoe UI, Helvetica Neue, Arial, sans-serif" '
-                f'font-size="12" font-weight="600" fill="{_COLOR_PLAYED_TEXT}">'
+                f'font-size="11.5" font-weight="600" fill="{_COLOR_PLAYED_TEXT}">'
                 f'Played: {escape(played_label)}</text>'
             )
         cursor_y += legend_h
@@ -526,8 +557,12 @@ def generate_game_board_svgs(
                     opt_board,
                     highlight_coords=opt_coords,
                     played_overlay=played_overlay,
-                    optimal_label=f"{t.optimal_move} ({t.optimal_score})",
-                    played_label=f"{t.played_move} ({t.played_score})",
+                    optimal_label=format_move_legend_label(
+                        pre_board, t.rack, t.optimal_move, t.optimal_score
+                    ),
+                    played_label=format_move_legend_label(
+                        pre_board, t.rack, t.played_move, t.played_score
+                    ),
                     rack=t.rack,
                     unseen_tiles=unseen,
                 ),

@@ -12,7 +12,9 @@ from scrabble_analysis.coach import CoachingNarrative, render_coaching_markdown
 from scrabble_analysis.gcg import parse_gcg
 from scrabble_analysis.render_board import (
     apply_move_to_board,
+    compute_move_leave,
     compute_unseen_tiles,
+    format_move_legend_label,
     generate_game_board_svgs,
     move_slug,
     render_board_svg,
@@ -61,6 +63,16 @@ class RenderBoardTests(unittest.TestCase):
         self.assertEqual(opt_board.get(4, 4), "C")
         self.assertEqual(opt_board.get(7, 4), "E")
         self.assertEqual(opt_board.get(10, 4), "A")
+        self.assertEqual(compute_move_leave(board, "ACEEMNT", "E5 CEM(E)NTA"), "E")
+        self.assertEqual(compute_move_leave(board, "DINOOQU", "(exch OOQU)"), "DIN")
+        self.assertEqual(
+            format_move_legend_label(board, "ACEEMNT", "E5 CEM(E)NTA", 44),
+            "E5 CEM(E)NTA (44) [E]",
+        )
+        self.assertEqual(
+            format_move_legend_label(board, "ACEEMNT", "7A CEMENTA", 77),
+            "7A CEMENTA (77)",
+        )
 
     def test_generate_game_board_svgs_deduplicates_across_engines(self) -> None:
         """Verify Macondo and MAGPIE share SVGs when optimal moves agree and split when they disagree."""
