@@ -199,8 +199,7 @@ def _render_tile_svg(
         )
         elems.append(
             f'<text x="{cx:.1f}" y="{cy + font_sz * 0.35:.1f}" text-anchor="middle" '
-            f'font-family="SF Pro Display, Segoe UI, Helvetica Neue, Arial, sans-serif" '
-            f'font-weight="700" font-size="{font_sz:.1f}" fill="{blank_fg}">'
+            f'class="s" font-weight="700" font-size="{font_sz:.1f}" fill="{blank_fg}">'
             f'{escape(tile.upper())}</text>'
         )
         return elems
@@ -216,14 +215,12 @@ def _render_tile_svg(
     val_y = y + size * 0.88
     elems.append(
         f'<text x="{letter_x:.1f}" y="{letter_y:.1f}" text-anchor="middle" '
-        f'font-family="SF Pro Display, Segoe UI, Helvetica Neue, Arial, sans-serif" '
-        f'font-weight="700" font-size="{letter_sz:.1f}" fill="{fg}">'
+        f'class="s" font-weight="700" font-size="{letter_sz:.1f}" fill="{fg}">'
         f'{escape(letter)}</text>'
     )
     elems.append(
         f'<text x="{val_x:.1f}" y="{val_y:.1f}" text-anchor="end" '
-        f'font-family="SF Pro Display, Segoe UI, Helvetica Neue, Arial, sans-serif" '
-        f'font-weight="600" font-size="{val_sz:.1f}" fill="{fg}">'
+        f'class="s" font-weight="600" font-size="{val_sz:.1f}" fill="{fg}">'
         f'{val}</text>'
     )
     return elems
@@ -255,8 +252,7 @@ def _render_played_overlay_svg(
         )
         elems.append(
             f'<text x="{bcx:.1f}" y="{bcy + 2.8:.1f}" text-anchor="middle" '
-            f'font-family="SF Pro Display, Segoe UI, Helvetica Neue, Arial, sans-serif" '
-            f'font-weight="700" font-size="8.2" fill="{_COLOR_PLAYED_RED}">'
+            f'class="s" font-weight="700" font-size="8.2" fill="{_COLOR_PLAYED_RED}">'
             f'{escape(tile.upper())}</text>'
         )
     else:
@@ -266,8 +262,7 @@ def _render_played_overlay_svg(
         )
         elems.append(
             f'<text x="{bx + badge_sz / 2.0:.1f}" y="{by + 8.4:.1f}" text-anchor="middle" '
-            f'font-family="SF Pro Display, Segoe UI, Helvetica Neue, Arial, sans-serif" '
-            f'font-weight="700" font-size="8.2" fill="#FFFFFF">'
+            f'class="s" font-weight="700" font-size="8.2" fill="#FFFFFF">'
             f'{escape(tile.upper())}</text>'
         )
     return elems
@@ -338,6 +333,7 @@ def render_board_svg(
     lines: List[str] = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {total_w} {total_h}" '
         f'width="{total_w}" height="{total_h}">',
+        '<style>.s{font-family:SF Pro Display,Segoe UI,Helvetica Neue,Arial,sans-serif}.m{font-family:SF Mono,Menlo,Consolas,monospace}</style>',
         f'<rect x="0" y="0" width="{total_w}" height="{total_h}" fill="{_COLOR_BG}" />',
     ]
 
@@ -404,8 +400,7 @@ def render_board_svg(
         cx = margin_left + c * cell_size + cell_size / 2.0
         lines.append(
             f'<text x="{cx:.1f}" y="{margin_top - 7:.1f}" text-anchor="middle" '
-            f'font-family="SF Mono, Menlo, Consolas, monospace" '
-            f'font-size="{coord_font}" fill="{_COLOR_COORD_TEXT}">{_COL_LABELS[c]}</text>'
+            f'class="m" font-size="{coord_font}" fill="{_COLOR_COORD_TEXT}">{_COL_LABELS[c]}</text>'
         )
 
     # Render row labels 1-15 down the left.
@@ -413,20 +408,35 @@ def render_board_svg(
         cy = margin_top + r * cell_size + cell_size / 2.0 + coord_font * 0.35
         lines.append(
             f'<text x="{margin_left - 7:.1f}" y="{cy:.1f}" text-anchor="end" '
-            f'font-family="SF Mono, Menlo, Consolas, monospace" '
-            f'font-size="{coord_font}" fill="{_COLOR_COORD_TEXT}">{r + 1}</text>'
+            f'class="m" font-size="{coord_font}" fill="{_COLOR_COORD_TEXT}">{r + 1}</text>'
         )
 
-    # Render the 15x15 empty bonus squares and grid lines.
+    # Render the 15x15 board using a white base, 61 bonus squares, and 28 grid lines for compact SVGs.
+    lines.append(
+        f'<rect x="{margin_left}" y="{margin_top}" width="{grid_px}" height="{grid_px}" '
+        f'fill="{_COLOR_EMPTY}" />'
+    )
     for r in range(BOARD_SIZE):
         for c in range(BOARD_SIZE):
+            fill = _square_fill(r, c)
+            if fill == _COLOR_EMPTY:
+                continue
             sx = margin_left + c * cell_size
             sy = margin_top + r * cell_size
-            fill = _square_fill(r, c)
             lines.append(
-                f'<rect x="{sx}" y="{sy}" width="{cell_size}" height="{cell_size}" '
-                f'fill="{fill}" stroke="{_COLOR_GRID_LINE}" stroke-width="1" />'
+                f'<rect x="{sx}" y="{sy}" width="{cell_size}" height="{cell_size}" fill="{fill}" />'
             )
+    for i in range(1, BOARD_SIZE):
+        gx = margin_left + i * cell_size
+        gy = margin_top + i * cell_size
+        lines.append(
+            f'<line x1="{gx}" y1="{margin_top}" x2="{gx}" y2="{margin_top + grid_px}" '
+            f'stroke="{_COLOR_GRID_LINE}" stroke-width="1" />'
+        )
+        lines.append(
+            f'<line x1="{margin_left}" y1="{gy}" x2="{margin_left + grid_px}" y2="{gy}" '
+            f'stroke="{_COLOR_GRID_LINE}" stroke-width="1" />'
+        )
 
     # Render outer board border.
     lines.append(
@@ -611,6 +621,34 @@ def build_score_header(
     )
 
 
+def ensure_position_board_svg(
+    pre_board: Board,
+    rack: str,
+    display_turn: int,
+    boards_dir: Path,
+    *,
+    score_header: Optional[Tuple[str, int, str, int]] = None,
+    relative_prefix: str = "./boards",
+    overwrite: bool = False,
+) -> str:
+    """Create a spoiler-free per-turn position SVG (no optimal or played move) and return its relative path."""
+    boards_dir.mkdir(parents=True, exist_ok=True)
+    filename = f"turn-{display_turn:02d}-position.svg"
+    svg_path = boards_dir / filename
+    if overwrite or not svg_path.exists():
+        unseen = compute_unseen_tiles(pre_board, rack)
+        svg_path.write_text(
+            render_board_svg(
+                pre_board,
+                rack=rack,
+                unseen_tiles=unseen,
+                score_header=score_header,
+            ),
+            encoding="utf-8",
+        )
+    return f"{relative_prefix}/{filename}"
+
+
 def ensure_turn_board_svg(
     pre_board: Board,
     rack: str,
@@ -625,19 +663,27 @@ def ensure_turn_board_svg(
     relative_prefix: str = "./boards",
     overwrite: bool = False,
 ) -> str:
-    """Create a per-turn mistake SVG if needed and return its relative Markdown path."""
+    """Create a per-turn move SVG if needed and return its relative Markdown path."""
     boards_dir.mkdir(parents=True, exist_ok=True)
     slug = move_slug(optimal_move)
     filename = f"turn-{display_turn:02d}-{slug}.svg"
     svg_path = boards_dir / filename
     if overwrite or not svg_path.exists():
         opt_board, opt_coords = apply_move_to_board(pre_board, optimal_move)
-        play_board, play_coords = apply_move_to_board(pre_board, played_move)
-        played_overlay = {
-            pos: ch
-            for pos in play_coords
-            if (ch := play_board.get(pos[0], pos[1])) is not None
-        }
+        same_move = move_slug(optimal_move) == move_slug(played_move)
+        if same_move:
+            played_overlay: Optional[Dict[Tuple[int, int], str]] = None
+            played_label: Optional[str] = None
+        else:
+            play_board, play_coords = apply_move_to_board(pre_board, played_move)
+            played_overlay = {
+                pos: ch
+                for pos in play_coords
+                if (ch := play_board.get(pos[0], pos[1])) is not None
+            }
+            played_label = format_move_legend_label(
+                pre_board, rack, played_move, played_score
+            )
         unseen = compute_unseen_tiles(pre_board, rack)
         svg_path.write_text(
             render_board_svg(
@@ -647,9 +693,7 @@ def ensure_turn_board_svg(
                 optimal_label=format_move_legend_label(
                     pre_board, rack, optimal_move, optimal_score
                 ),
-                played_label=format_move_legend_label(
-                    pre_board, rack, played_move, played_score
-                ),
+                played_label=played_label,
                 rack=rack,
                 unseen_tiles=unseen,
                 score_header=score_header,
@@ -665,11 +709,11 @@ def generate_game_board_svgs(
     boards_dir: Path,
     *,
     display_turns: Optional[Dict[int, int]] = None,
-    include_severities: Sequence[str] = ("MEDIUM", "LARGE"),
+    include_severities: Optional[Sequence[str]] = ("MEDIUM", "LARGE"),
     relative_prefix: str = "./boards",
     overwrite: bool = False,
 ) -> Tuple[str, Dict[int, str]]:
-    """Generate final and per-mistake-turn board SVGs, reusing identical move SVGs across engines."""
+    """Generate final and per-turn board SVGs, reusing identical move SVGs across engines."""
     boards_dir.mkdir(parents=True, exist_ok=True)
     final_board, _last_play_coords, pre_turn_boards, final_scores, pre_turn_scores = (
         replay_board_and_score_states(game)
@@ -689,10 +733,14 @@ def generate_game_board_svgs(
         )
     final_rel = f"{relative_prefix}/final.svg"
 
-    severity_set = {s.upper() for s in include_severities}
+    severity_set = (
+        {s.upper() for s in include_severities} if include_severities is not None else None
+    )
     turn_svg_rel: Dict[int, str] = {}
     for t in analysis.turns:
-        if t.was_optimal or t.mistake_size.upper() not in severity_set:
+        if severity_set is not None and (
+            t.was_optimal or t.mistake_size.upper() not in severity_set
+        ):
             continue
         pre_board = pre_turn_boards.get(t.turn_number)
         if pre_board is None:

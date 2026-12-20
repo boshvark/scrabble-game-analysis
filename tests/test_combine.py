@@ -183,12 +183,25 @@ class CombineTests(unittest.TestCase):
             self.assertIn("- **Optimal (MAGPIE):** `10F (R)EALISm` (64)", content)
             self.assertIn("- **Coaching:** Macondo flags 7G S(A)LINE", content)
 
-            # Verify both disagreement SVGs are generated and linked inside <details>.
+            # Verify all-turn move SVGs AND spoiler-free position SVGs are generated and linked.
             self.assertTrue((game_dir / "boards" / "final.svg").exists())
+            self.assertTrue((game_dir / "boards" / "turn-01-position.svg").exists())
+            self.assertTrue((game_dir / "boards" / "turn-01-8D-QUERIDA.svg").exists())
+            self.assertTrue((game_dir / "boards" / "turn-02-position.svg").exists())
             self.assertTrue((game_dir / "boards" / "turn-02-7G-SALINE.svg").exists())
             self.assertTrue((game_dir / "boards" / "turn-02-10F-REALISm.svg").exists())
+            self.assertIn("[Shareable position (no moves shown)](./boards/turn-01-position.svg)", content)
+            self.assertIn("[Shareable position (no moves shown)](./boards/turn-02-position.svg)", content)
+            self.assertIn("![Turn 1 Board: 8D QUERIDA](./boards/turn-01-8D-QUERIDA.svg)", content)
             self.assertIn("![Turn 2 Board (Macondo): 7G S(A)LINE](./boards/turn-02-7G-SALINE.svg)", content)
             self.assertIn("![Turn 2 Board (MAGPIE): 10F (R)EALISm](./boards/turn-02-10F-REALISm.svg)", content)
+            # Optimal turn SVG should not draw a redundant red played overlay.
+            t1_svg = (game_dir / "boards" / "turn-01-8D-QUERIDA.svg").read_text(encoding="utf-8")
+            self.assertNotIn("Played:", t1_svg)
+            # Spoiler-free position SVG should not contain gold highlights or move legend.
+            pos2_svg = (game_dir / "boards" / "turn-02-position.svg").read_text(encoding="utf-8")
+            self.assertNotIn("Optimal:", pos2_svg)
+            self.assertNotIn("#ECA800", pos2_svg)
 
 
 if __name__ == "__main__":

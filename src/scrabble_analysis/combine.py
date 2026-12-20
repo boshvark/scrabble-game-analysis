@@ -17,6 +17,7 @@ from scrabble_analysis.extract import GeminiClient
 from scrabble_analysis.gcg import EventKind, GcgGame, parse_gcg
 from scrabble_analysis.render_board import (
     build_score_header,
+    ensure_position_board_svg,
     ensure_turn_board_svg,
     render_board_svg,
     replay_board_and_score_states,
@@ -494,17 +495,60 @@ def _deterministic_fallback_coaching(
     )
 
 
+def parse_existing_combined_coaching(md_text: str) -> Optional[CoachingNarrative]:
+    """Extract an existing unified CoachingNarrative from a previously rendered analysis.md."""
+    lines = md_text.splitlines()
+    section = ""
+    high_level: List[str] = []
+    takeaways: List[str] = []
+    clock_lines: List[str] = []
+    turn_notes: Dict[int, str] = {}
+    current_turn: Optional[int] = None
+
+    for line in lines:
+        if line.startswith("## "):
+            section = line[3:].strip()
+            current_turn = None
+            continue
+        stripped = line.strip()
+        if section == "High-Level Summary" and stripped:
+            high_level.append(stripped)
+        elif section == "Key Mistake Patterns & Top Takeaways" and stripped:
+            m_tk = re.match(r"^\d+\.\s+(.*)$", stripped)
+            if m_tk:
+                takeaways.append(m_tk.group(1).strip())
+        elif section == "Clock & Time-Trouble Review" and stripped:
+            clock_lines.append(stripped)
+        elif section == "Turn-by-Turn Coaching Notes":
+            m_hdr = re.match(r"^###\s+Turn\s+(\d+)\b", stripped)
+            if m_hdr:
+                current_turn = int(m_hdr.group(1))
+            elif current_turn is not None and stripped.startswith("- **Coaching:**"):
+                note_val = stripped.split("**Coaching:**", 1)[1].strip()
+                if note_val:
+                    turn_notes[current_turn] = note_val
+
+    if not high_level and not turn_notes:
+        return None
+    return CoachingNarrative(
+        high_level_summary=" ".join(high_level),
+        key_takeaways=tuple(takeaways),
+        clock_review=" ".join(clock_lines),
+        turn_notes=turn_notes,
+    )
+
+
 def ensure_combined_board_svgs(
     game: GcgGame,
     boards_dir: Path,
     *,
     macondo: Optional[ParsedEngineReport] = None,
     magpie: Optional[ParsedEngineReport] = None,
-    include_severities: Sequence[str] = ("MEDIUM", "LARGE"),
+    include_severities: Optional[Sequence[str]] = None,
     relative_prefix: str = "./boards",
     overwrite: bool = False,
-) -> Tuple[str, Dict[int, List[Tuple[str, str, int, str]]]]:
-    """Ensure final and per-turn SVGs exist, generating both SVGs when engines disagree."""
+) -> Tuple[str, Dict[int, List[Tuple[str, str, int, str]]], Dict[int, str]]:
+    """Ensure final, spoiler-free position, and per-turn move SVGs exist for all matching turns."""
     boards_dir.mkdir(parents=True, exist_ok=True)
     final_board, _last_coords, pre_turn_boards, final_scores, pre_turn_scores = (
         replay_board_and_score_states(game)
@@ -526,17 +570,21 @@ def ensure_combined_board_svgs(
     final_rel = f"{relative_prefix}/final.svg"
 
     ply_map = _player_turn_to_ply_map(game)
-    sev_set = {s.upper() for s in include_severities}
+    sev_set = (
+        {s.upper() for s in include_severities} if include_severities is not None else None
+    )
     # Map display_turn -> list of (label, optimal_move, optimal_score, svg_rel_path).
     turn_svgs: Dict[int, List[Tuple[str, str, int, str]]] = {}
+    position_svgs: Dict[int, str] = {}
 
     for turn_num, player, mac_t, mag_t in aligned:
-        flagged = any(
-            t is not None and (not t.was_optimal) and t.severity in sev_set
-            for t in (mac_t, mag_t)
-        )
-        if not flagged:
-            continue
+        if sev_set is not None:
+            flagged = any(
+                t is not None and (not t.was_optimal) and t.severity in sev_set
+                for t in (mac_t, mag_t)
+            )
+            if not flagged:
+                continue
         ply = ply_map.get((player, turn_num))
         if ply is None:
             continue
@@ -549,6 +597,16 @@ def ensure_combined_board_svgs(
         score_hdr = build_score_header(
             game, pre_turn_scores.get(ply, {}), left_player_nick=player
         )
+        position_svgs[turn_num] = ensure_position_board_svg(
+            pre_board,
+            ref.rack,
+            turn_num,
+            boards_dir,
+            score_header=score_hdr,
+            relative_prefix=relative_prefix,
+            overwrite=overwrite,
+        )
+
         played_key = _canonical_move_key(ref.played_move)
         entries: List[Tuple[str, str, int, str]] = []
 
@@ -573,7 +631,7 @@ def ensure_combined_board_svgs(
                     ("Macondo & MAGPIE", mac_t.optimal_move, mac_t.optimal_score, rel)
                 )
             else:
-                if mac_key != played_key or mac_t.severity in sev_set:
+                if mac_key != played_key or (sev_set is None) or (mac_t.severity in sev_set):
                     rel_mac = ensure_turn_board_svg(
                         pre_board,
                         mac_t.rack,
@@ -590,7 +648,7 @@ def ensure_combined_board_svgs(
                     entries.append(
                         ("Macondo", mac_t.optimal_move, mac_t.optimal_score, rel_mac)
                     )
-                if mag_key != played_key or mag_t.severity in sev_set:
+                if mag_key != played_key or (sev_set is None) or (mag_t.severity in sev_set):
                     rel_mag = ensure_turn_board_svg(
                         pre_board,
                         mag_t.rack,
@@ -629,7 +687,7 @@ def ensure_combined_board_svgs(
         if entries:
             turn_svgs[turn_num] = entries
 
-    return final_rel, turn_svgs
+    return final_rel, turn_svgs, position_svgs
 
 
 def _format_move_with_score(move: str, score: int, leave: str = "") -> str:
@@ -667,6 +725,7 @@ def render_combined_markdown(
     coaching: Optional[CoachingNarrative] = None,
     final_board_svg: Optional[str] = None,
     turn_board_svgs: Optional[Dict[int, List[Tuple[str, str, int, str]]]] = None,
+    turn_position_svgs: Optional[Dict[int, str]] = None,
     macondo_report_link: Optional[str] = "./analysis/macondo.md",
     magpie_report_link: Optional[str] = "./analysis/magpie.md",
 ) -> str:
@@ -861,18 +920,24 @@ def render_combined_markdown(
                 lines.append(f"- **Coaching:** {note}")
 
             svgs = (turn_board_svgs or {}).get(turn_num)
-            if svgs:
+            pos_svg = (turn_position_svgs or {}).get(turn_num)
+            if svgs or pos_svg:
                 lines.append("")
                 lines.append("<details>")
-                if len(svgs) == 1:
+                if svgs and len(svgs) == 1:
                     eng_label, opt_move, opt_score, svg_rel = svgs[0]
                     lines.append(
                         f"<summary>Board on Turn {turn_num} — Optimal ({eng_label}): "
                         f"<code>{opt_move}</code> ({opt_score}) | Rack: <code>{ref.rack}</code></summary>"
                     )
+                    if pos_svg:
+                        lines.append("")
+                        lines.append(
+                            f"[Shareable position (no moves shown)]({pos_svg})"
+                        )
                     lines.append("")
                     lines.append(f"![Turn {turn_num} Board: {opt_move}]({svg_rel})")
-                else:
+                elif svgs:
                     summary_parts = [
                         f"{eng_label}: <code>{opt_move}</code> ({opt_score})"
                         for eng_label, opt_move, opt_score, _svg_rel in svgs
@@ -881,6 +946,11 @@ def render_combined_markdown(
                         f"<summary>Boards on Turn {turn_num} — {' | '.join(summary_parts)} "
                         f"| Rack: <code>{ref.rack}</code></summary>"
                     )
+                    if pos_svg:
+                        lines.append("")
+                        lines.append(
+                            f"[Shareable position (no moves shown)]({pos_svg})"
+                        )
                     for eng_label, opt_move, opt_score, svg_rel in svgs:
                         lines.append("")
                         lines.append(f"**{eng_label} Optimal:** `{opt_move}` ({opt_score})")
@@ -888,6 +958,12 @@ def render_combined_markdown(
                         lines.append(
                             f"![Turn {turn_num} Board ({eng_label}): {opt_move}]({svg_rel})"
                         )
+                elif pos_svg:
+                    lines.append(
+                        f"<summary>Board on Turn {turn_num} — Rack: <code>{ref.rack}</code></summary>"
+                    )
+                    lines.append("")
+                    lines.append(f"![Turn {turn_num} Position]({pos_svg})")
                 lines.append("")
                 lines.append("</details>")
             lines.append("")
@@ -900,6 +976,8 @@ def combine_game_directory(
     *,
     client: Optional[GeminiClient] = None,
     generate_boards: bool = True,
+    overwrite_boards: bool = False,
+    reuse_existing_coaching: bool = False,
     out_path: Optional[Path] = None,
 ) -> Path:
     """Combine available Macondo and MAGPIE reports in game_dir into a single analysis.md."""
@@ -937,26 +1015,32 @@ def combine_game_directory(
 
     final_svg: Optional[str] = None
     turn_svgs: Optional[Dict[int, List[Tuple[str, str, int, str]]]] = None
+    position_svgs: Optional[Dict[int, str]] = None
     if generate_boards:
-        final_svg, turn_svgs = ensure_combined_board_svgs(
+        final_svg, turn_svgs, position_svgs = ensure_combined_board_svgs(
             game,
             game_dir / "boards",
             macondo=macondo,
             magpie=magpie,
             relative_prefix="./boards",
+            overwrite=overwrite_boards,
         )
-
-    if client is not None:
-        coaching = generate_combined_coaching(
-            game,
-            client,
-            macondo=macondo,
-            magpie=magpie,
-        )
-    else:
-        coaching = _deterministic_fallback_coaching(macondo, magpie)
 
     target = out_path or (game_dir / "analysis.md")
+    coaching: Optional[CoachingNarrative] = None
+    if reuse_existing_coaching and target.exists():
+        coaching = parse_existing_combined_coaching(target.read_text(encoding="utf-8"))
+    if coaching is None:
+        if client is not None:
+            coaching = generate_combined_coaching(
+                game,
+                client,
+                macondo=macondo,
+                magpie=magpie,
+            )
+        else:
+            coaching = _deterministic_fallback_coaching(macondo, magpie)
+
     mac_rel = (
         f"./{mac_path.relative_to(game_dir).as_posix()}" if mac_path is not None else None
     )
@@ -971,6 +1055,7 @@ def combine_game_directory(
         coaching=coaching,
         final_board_svg=final_svg,
         turn_board_svgs=turn_svgs,
+        turn_position_svgs=position_svgs,
         macondo_report_link=mac_rel,
         magpie_report_link=mag_rel,
     )
