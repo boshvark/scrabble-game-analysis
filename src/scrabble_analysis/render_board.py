@@ -282,13 +282,15 @@ def render_board_svg(
     played_label: Optional[str] = None,
     rack: Optional[str] = None,
     unseen_tiles: Optional[str] = None,
+    score_header: Optional[Tuple[str, int, str, int]] = None,
     cell_size: int = 30,
 ) -> str:
-    """Render a 15x15 Scrabble board with optional played-move overlay, legend, rack, and unseen tiles."""
+    """Render a 15x15 Scrabble board with optional score header, played-move overlay, legend, rack, and unseen tiles."""
     highlights = highlight_coords or set()
     overlay = played_overlay or {}
     margin_left = 26
-    margin_top = 24
+    header_h = 46 if score_header is not None else 0
+    margin_top = 24 + header_h
     margin_right = 12
     grid_px = BOARD_SIZE * cell_size
 
@@ -338,6 +340,63 @@ def render_board_svg(
         f'width="{total_w}" height="{total_h}">',
         f'<rect x="0" y="0" width="{total_w}" height="{total_h}" fill="{_COLOR_BG}" />',
     ]
+
+    # Render optional top scoreboard header with left/right score pills and centered spread pill.
+    if score_header is not None:
+        left_name, left_score, right_name, right_score = score_header
+        card_y = 8
+        card_h = 34
+        pill_y = card_y + 6
+        pill_h = 22
+        pill_w = 44
+        text_y = card_y + 21.5
+        diff = left_score - right_score
+        if diff > 0:
+            diff_str = f"+{diff}"
+            diff_bg = "#2E7D32"
+        elif diff < 0:
+            diff_str = str(diff)
+            diff_bg = "#C0392B"
+        else:
+            diff_str = "Tied"
+            diff_bg = "#7A7A8C"
+        diff_w = 46
+        left_pill_x = margin_left + 8
+        left_name_x = left_pill_x + pill_w + 8
+        center_x = margin_left + grid_px / 2.0
+        right_pill_x = margin_left + grid_px - 8 - pill_w
+        right_name_x = right_pill_x - 8
+        left_font_sz = 11.5 if len(left_name) > 17 else 13.0
+        right_font_sz = 11.5 if len(right_name) > 17 else 13.0
+        lines.extend(
+            [
+                f'<rect x="{margin_left}" y="{card_y}" width="{grid_px}" height="{card_h}" '
+                f'rx="6" fill="#F7F7FA" stroke="#E0E0E8" stroke-width="1" />',
+                f'<rect x="{left_pill_x}" y="{pill_y}" width="{pill_w}" height="{pill_h}" '
+                f'rx="5" fill="{_COLOR_TILE_BG}" />',
+                f'<text x="{left_pill_x + pill_w / 2:.1f}" y="{text_y:.1f}" text-anchor="middle" '
+                f'font-family="SF Pro Display, Segoe UI, Helvetica Neue, Arial, sans-serif" '
+                f'font-size="13" font-weight="700" fill="#FFFFFF">{left_score}</text>',
+                f'<text x="{left_name_x}" y="{text_y:.1f}" '
+                f'font-family="SF Pro Display, Segoe UI, Helvetica Neue, Arial, sans-serif" '
+                f'font-size="{left_font_sz:g}" font-weight="700" fill="#222233">'
+                f'{escape(left_name)}</text>',
+                f'<rect x="{center_x - diff_w / 2:.1f}" y="{pill_y}" width="{diff_w}" height="{pill_h}" '
+                f'rx="5" fill="{diff_bg}" />',
+                f'<text x="{center_x:.1f}" y="{text_y:.1f}" text-anchor="middle" '
+                f'font-family="SF Pro Display, Segoe UI, Helvetica Neue, Arial, sans-serif" '
+                f'font-size="12" font-weight="700" fill="#FFFFFF">{diff_str}</text>',
+                f'<text x="{right_name_x}" y="{text_y:.1f}" text-anchor="end" '
+                f'font-family="SF Pro Display, Segoe UI, Helvetica Neue, Arial, sans-serif" '
+                f'font-size="{right_font_sz:g}" font-weight="600" fill="#444455">'
+                f'{escape(right_name)}</text>',
+                f'<rect x="{right_pill_x}" y="{pill_y}" width="{pill_w}" height="{pill_h}" '
+                f'rx="5" fill="#5A5A6E" />',
+                f'<text x="{right_pill_x + pill_w / 2:.1f}" y="{text_y:.1f}" text-anchor="middle" '
+                f'font-family="SF Pro Display, Segoe UI, Helvetica Neue, Arial, sans-serif" '
+                f'font-size="13" font-weight="700" fill="#FFFFFF">{right_score}</text>',
+            ]
+        )
 
     # Render column labels A-O across the top.
     coord_font = round(cell_size * 0.43, 1)
@@ -478,10 +537,20 @@ def render_board_svg(
     return "\n".join(lines) + "\n"
 
 
-def replay_board_states(game: GcgGame) -> Tuple[Board, Set[Tuple[int, int]], Dict[int, Board]]:
-    """Replay a GcgGame and return (final_board, last_play_coords, pre_turn_boards_by_ply)."""
+def replay_board_and_score_states(
+    game: GcgGame,
+) -> Tuple[
+    Board,
+    Set[Tuple[int, int]],
+    Dict[int, Board],
+    Dict[str, int],
+    Dict[int, Dict[str, int]],
+]:
+    """Replay a GcgGame and return final board, last play coords, pre-turn boards, final scores, and pre-turn scores."""
     board = Board()
     pre_turn_boards: Dict[int, Board] = {}
+    pre_turn_scores: Dict[int, Dict[str, int]] = {}
+    scores: Dict[str, int] = {game.player1_nick: 0, game.player2_nick: 0}
     turn_counter = 0
     last_result = None
     last_play_coords: Set[Tuple[int, int]] = set()
@@ -496,6 +565,7 @@ def replay_board_states(game: GcgGame) -> Tuple[Board, Set[Tuple[int, int]], Dic
         ):
             turn_counter += 1
             pre_turn_boards[turn_counter] = board.copy()
+            pre_turn_scores[turn_counter] = dict(scores)
         if ev.kind == EventKind.PLAY and ev.coord and ev.word:
             try:
                 row, col, direction = parse_coord(ev.coord)
@@ -506,8 +576,39 @@ def replay_board_states(game: GcgGame) -> Tuple[Board, Set[Tuple[int, int]], Dic
         elif ev.kind == EventKind.PHONY_WITHDRAWAL and last_result is not None:
             board.undo_placement(last_result)
             last_result = None
+        scores[ev.player] = ev.cumulative
 
+    return board, last_play_coords, pre_turn_boards, dict(scores), pre_turn_scores
+
+
+def replay_board_states(game: GcgGame) -> Tuple[Board, Set[Tuple[int, int]], Dict[int, Board]]:
+    """Replay a GcgGame and return (final_board, last_play_coords, pre_turn_boards_by_ply)."""
+    board, last_play_coords, pre_turn_boards, _final_scores, _pre_scores = (
+        replay_board_and_score_states(game)
+    )
     return board, last_play_coords, pre_turn_boards
+
+
+def build_score_header(
+    game: GcgGame,
+    scores: Dict[str, int],
+    *,
+    left_player_nick: Optional[str] = None,
+) -> Tuple[str, int, str, int]:
+    """Build (left_name, left_score, right_name, right_score) with left_player_nick placed on the left."""
+    if left_player_nick and left_player_nick == game.player2_nick:
+        return (
+            game.player2_name,
+            scores.get(game.player2_nick, 0),
+            game.player1_name,
+            scores.get(game.player1_nick, 0),
+        )
+    return (
+        game.player1_name,
+        scores.get(game.player1_nick, 0),
+        game.player2_name,
+        scores.get(game.player2_nick, 0),
+    )
 
 
 def ensure_turn_board_svg(
@@ -520,6 +621,7 @@ def ensure_turn_board_svg(
     display_turn: int,
     boards_dir: Path,
     *,
+    score_header: Optional[Tuple[str, int, str, int]] = None,
     relative_prefix: str = "./boards",
     overwrite: bool = False,
 ) -> str:
@@ -550,6 +652,7 @@ def ensure_turn_board_svg(
                 ),
                 rack=rack,
                 unseen_tiles=unseen,
+                score_header=score_header,
             ),
             encoding="utf-8",
         )
@@ -564,15 +667,24 @@ def generate_game_board_svgs(
     display_turns: Optional[Dict[int, int]] = None,
     include_severities: Sequence[str] = ("MEDIUM", "LARGE"),
     relative_prefix: str = "./boards",
+    overwrite: bool = False,
 ) -> Tuple[str, Dict[int, str]]:
     """Generate final and per-mistake-turn board SVGs, reusing identical move SVGs across engines."""
     boards_dir.mkdir(parents=True, exist_ok=True)
-    final_board, _last_play_coords, pre_turn_boards = replay_board_states(game)
+    final_board, _last_play_coords, pre_turn_boards, final_scores, pre_turn_scores = (
+        replay_board_and_score_states(game)
+    )
 
+    focus_nick = analysis.turns[0].player if analysis.turns else game.player1_nick
     final_svg_path = boards_dir / "final.svg"
-    if not final_svg_path.exists():
+    if overwrite or not final_svg_path.exists():
         final_svg_path.write_text(
-            render_board_svg(final_board),
+            render_board_svg(
+                final_board,
+                score_header=build_score_header(
+                    game, final_scores, left_player_nick=focus_nick
+                ),
+            ),
             encoding="utf-8",
         )
     final_rel = f"{relative_prefix}/final.svg"
@@ -586,6 +698,7 @@ def generate_game_board_svgs(
         if pre_board is None:
             continue
         disp_turn = (display_turns or {}).get(t.turn_number, t.turn_number)
+        turn_scores = pre_turn_scores.get(t.turn_number, {})
         turn_svg_rel[t.turn_number] = ensure_turn_board_svg(
             pre_board,
             t.rack,
@@ -595,7 +708,11 @@ def generate_game_board_svgs(
             t.played_score,
             disp_turn,
             boards_dir,
+            score_header=build_score_header(
+                game, turn_scores, left_player_nick=t.player
+            ),
             relative_prefix=relative_prefix,
+            overwrite=overwrite,
         )
 
     return final_rel, turn_svg_rel

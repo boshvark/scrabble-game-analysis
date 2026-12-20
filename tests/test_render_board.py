@@ -173,6 +173,25 @@ class RenderBoardTests(unittest.TestCase):
             self.assertIn("<details>", md)
             self.assertIn("![Turn 1 Board: 7A CEMENTA](./boards/turn-01-7A-CEMENTA.svg)", md)
 
+    def test_score_header_pills_and_player_ordering(self) -> None:
+        """Verify score header renders left/right pills and green/red/gray centered spread pills."""
+        board = Board()
+        pos_svg = render_board_svg(board, score_header=("Mike Thelen", 413, "Barb Floyd", 209))
+        self.assertIn(">413</text>", pos_svg)
+        self.assertIn(">Mike Thelen</text>", pos_svg)
+        self.assertIn('fill="#2E7D32"', pos_svg)
+        self.assertIn(">+204</text>", pos_svg)
+        self.assertIn(">Barb Floyd</text>", pos_svg)
+        self.assertIn(">209</text>", pos_svg)
+
+        neg_svg = render_board_svg(board, score_header=("Mike Thelen", 100, "Barb Floyd", 142))
+        self.assertIn('fill="#C0392B"', neg_svg)
+        self.assertIn(">-42</text>", neg_svg)
+
+        tied_svg = render_board_svg(board, score_header=("Mike Thelen", 200, "Barb Floyd", 200))
+        self.assertIn('fill="#7A7A8C"', tied_svg)
+        self.assertIn(">Tied</text>", tied_svg)
+
 
 if __name__ == "__main__":
     unittest.main()

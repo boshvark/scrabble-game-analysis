@@ -16,9 +16,10 @@ from scrabble_analysis.coach import (
 from scrabble_analysis.extract import GeminiClient
 from scrabble_analysis.gcg import EventKind, GcgGame, parse_gcg
 from scrabble_analysis.render_board import (
+    build_score_header,
     ensure_turn_board_svg,
     render_board_svg,
-    replay_board_states,
+    replay_board_and_score_states,
 )
 
 _COMBINED_COACH_PROMPT = """You are an expert tournament Scrabble coach (2000+ CSW/NWL/WOW level) writing a single unified post-game analysis that synthesizes evaluations from BOTH Macondo and MAGPIE for an experienced tournament player.
@@ -501,13 +502,27 @@ def ensure_combined_board_svgs(
     magpie: Optional[ParsedEngineReport] = None,
     include_severities: Sequence[str] = ("MEDIUM", "LARGE"),
     relative_prefix: str = "./boards",
+    overwrite: bool = False,
 ) -> Tuple[str, Dict[int, List[Tuple[str, str, int, str]]]]:
     """Ensure final and per-turn SVGs exist, generating both SVGs when engines disagree."""
     boards_dir.mkdir(parents=True, exist_ok=True)
-    final_board, _last_coords, pre_turn_boards = replay_board_states(game)
+    final_board, _last_coords, pre_turn_boards, final_scores, pre_turn_scores = (
+        replay_board_and_score_states(game)
+    )
+    aligned = _align_turns(macondo, magpie)
+    focus_nick = aligned[0][1] if aligned else game.player1_nick
+
     final_svg_path = boards_dir / "final.svg"
-    if not final_svg_path.exists():
-        final_svg_path.write_text(render_board_svg(final_board), encoding="utf-8")
+    if overwrite or not final_svg_path.exists():
+        final_svg_path.write_text(
+            render_board_svg(
+                final_board,
+                score_header=build_score_header(
+                    game, final_scores, left_player_nick=focus_nick
+                ),
+            ),
+            encoding="utf-8",
+        )
     final_rel = f"{relative_prefix}/final.svg"
 
     ply_map = _player_turn_to_ply_map(game)
@@ -515,7 +530,7 @@ def ensure_combined_board_svgs(
     # Map display_turn -> list of (label, optimal_move, optimal_score, svg_rel_path).
     turn_svgs: Dict[int, List[Tuple[str, str, int, str]]] = {}
 
-    for turn_num, player, mac_t, mag_t in _align_turns(macondo, magpie):
+    for turn_num, player, mac_t, mag_t in aligned:
         flagged = any(
             t is not None and (not t.was_optimal) and t.severity in sev_set
             for t in (mac_t, mag_t)
@@ -531,6 +546,9 @@ def ensure_combined_board_svgs(
 
         ref = mac_t or mag_t
         assert ref is not None
+        score_hdr = build_score_header(
+            game, pre_turn_scores.get(ply, {}), left_player_nick=player
+        )
         played_key = _canonical_move_key(ref.played_move)
         entries: List[Tuple[str, str, int, str]] = []
 
@@ -547,7 +565,9 @@ def ensure_combined_board_svgs(
                     mac_t.played_score,
                     turn_num,
                     boards_dir,
+                    score_header=score_hdr,
                     relative_prefix=relative_prefix,
+                    overwrite=overwrite,
                 )
                 entries.append(
                     ("Macondo & MAGPIE", mac_t.optimal_move, mac_t.optimal_score, rel)
@@ -563,7 +583,9 @@ def ensure_combined_board_svgs(
                         mac_t.played_score,
                         turn_num,
                         boards_dir,
+                        score_header=score_hdr,
                         relative_prefix=relative_prefix,
+                        overwrite=overwrite,
                     )
                     entries.append(
                         ("Macondo", mac_t.optimal_move, mac_t.optimal_score, rel_mac)
@@ -578,7 +600,9 @@ def ensure_combined_board_svgs(
                         mag_t.played_score,
                         turn_num,
                         boards_dir,
+                        score_header=score_hdr,
                         relative_prefix=relative_prefix,
+                        overwrite=overwrite,
                     )
                     entries.append(
                         ("MAGPIE", mag_t.optimal_move, mag_t.optimal_score, rel_mag)
@@ -596,7 +620,9 @@ def ensure_combined_board_svgs(
                 only_t.played_score,
                 turn_num,
                 boards_dir,
+                score_header=score_hdr,
                 relative_prefix=relative_prefix,
+                overwrite=overwrite,
             )
             entries.append((label, only_t.optimal_move, only_t.optimal_score, rel))
 
