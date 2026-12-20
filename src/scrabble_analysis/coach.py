@@ -32,6 +32,7 @@ Tone and calibration:
 - Do not over-praise routine or forced optimal plays; simply note what made the play correct (e.g., leave, scoring, or board control).
 
 Use ONLY the exact moves, scores, leaves, win probabilities, equities, spreads, and clock times provided in the JSON data below. Do not invent coordinates or moves not in the data.
+Move notation: whenever you refer to a move from the JSON (played, optimal, or candidate), copy its word spelling VERBATIM, preserving parentheses around play-through tiles and lowercase blank letters (for example, write "15F pI(C)A(Y)UNES", "13I JEF(E)S", "3B jANnIES"). NEVER strip parentheses, drop parenthesized letters, or re-spell move words.
 
 Return JSON with:
 - high_level_summary: 3-4 concise, objective sentences summarizing the final result, overall accuracy calibrated to the engine numbers, and the main errors or turning points.
@@ -422,6 +423,53 @@ def _build_coaching_context(
     return context
 
 
+def _repair_mangled_playthrough_words(
+    note: str,
+    move_descs: List[str],
+) -> str:
+    """Replace any coaching-note word where the LLM accidentally dropped parenthesized play-through letters."""
+    if not note or not move_descs:
+        return note
+    # Collect exact move words (second token of '<coord> <word>') with parenthesized segments.
+    all_plain_words = set()
+    parenthesized_words: List[str] = []
+    for desc in move_descs:
+        parts = desc.strip().split(None, 1)
+        if len(parts) != 2:
+            continue
+        word = parts[1].rstrip("*")
+        all_plain_words.add(re.sub(r"[()]", "", word).upper())
+        if "(" in word and ")" in word:
+            parenthesized_words.append(word)
+
+    repaired = note
+    for word in parenthesized_words:
+        # Split into alternating literal and '(...)' segments.
+        segments = re.split(r"(\([^)]+\))", word)
+        paren_indices = [
+            i for i, seg in enumerate(segments) if seg.startswith("(") and seg.endswith(")")
+        ]
+        if not paren_indices or len(paren_indices) > 4:
+            continue
+        # Generate every variant formed by dropping one or more parenthesized groups.
+        for mask in range(1, 1 << len(paren_indices)):
+            dropped = {
+                paren_indices[bit]
+                for bit in range(len(paren_indices))
+                if (mask >> bit) & 1
+            }
+            variant = "".join(
+                ""
+                if idx in dropped
+                else (seg[1:-1] if seg.startswith("(") and seg.endswith(")") else seg)
+                for idx, seg in enumerate(segments)
+            ).upper()
+            if len(variant) < 4 or variant in all_plain_words:
+                continue
+            repaired = re.sub(rf"\b{re.escape(variant)}\b", word, repaired, flags=re.IGNORECASE)
+    return repaired
+
+
 def generate_structured_coaching(
     analysis: GameAnalysis,
     client: GeminiClient,
@@ -443,6 +491,19 @@ def generate_structured_coaching(
     for t in analysis.turns:
         disp = display_turns.get(t.turn_number, t.turn_number)
         display_to_plies.setdefault(disp, []).append(t.turn_number)
+    boards = _board_states_by_turn(game)
+    moves_by_ply: Dict[int, List[str]] = {}
+    for t in analysis.turns:
+        board = boards.get(t.turn_number)
+        descs = [
+            format_move_with_playthrough(t.played_move, board),
+            format_move_with_playthrough(t.optimal_move, board),
+        ]
+        descs.extend(
+            format_move_with_playthrough(p.move, board) for p in t.top_plays[:4]
+        )
+        moves_by_ply[t.turn_number] = descs
+
     turn_notes: Dict[int, str] = {}
     for item in data.get("turn_notes", []):
         note_text = str(item.get("note", "")).strip()
@@ -452,7 +513,9 @@ def generate_structured_coaching(
         plies = display_to_plies.get(disp)
         if plies:
             ply = plies.pop(0)
-            turn_notes[ply] = note_text
+            turn_notes[ply] = _repair_mangled_playthrough_words(
+                note_text, moves_by_ply.get(ply, [])
+            )
         else:
             turn_notes[disp] = note_text
     return CoachingNarrative(

@@ -15,6 +15,7 @@ from scrabble_analysis.analyze import (
 from scrabble_analysis.board import Board, Direction, Placement
 from scrabble_analysis.coach import (
     CoachingNarrative,
+    _repair_mangled_playthrough_words,
     annotate_gcg_with_analysis,
     format_move_with_playthrough,
     generate_coaching_report,
@@ -358,6 +359,31 @@ class TestAnalyzeAndCoach(unittest.TestCase):
         md = render_deterministic_summary(analysis, game=game)
         self.assertIn("| 1 | MikeThelen |", md)
         self.assertEqual(replay_game(parse_gcg(serialized)).scores, {"JohnHopkins": 26, "MikeThelen": 44})
+
+    def test_repair_mangled_playthrough_words(self) -> None:
+        """Verify LLM coaching notes that drop parenthesized play-through letters are repaired."""
+        self.assertEqual(
+            _repair_mangled_playthrough_words(
+                "Played H5 UR for 2 points, missing PIAYUNES.",
+                ["H5 U(R)", "15F pI(C)A(Y)UNES"],
+            ),
+            "Played H5 UR for 2 points, missing pI(C)A(Y)UNES.",
+        )
+        self.assertEqual(
+            _repair_mangled_playthrough_words(
+                "Missed 13I JEFS and 14J FUED.",
+                ["13I JEF(E)S", "14J F(E)UED"],
+            ),
+            "Missed 13I JEF(E)S and 14J F(E)UED.",
+        )
+        # Do not alter unrelated rack strings containing a substring.
+        self.assertEqual(
+            _repair_mangled_playthrough_words(
+                "Played VOI(D) off HINOOVV.",
+                ["H11 (R)HINO"],
+            ),
+            "Played VOI(D) off HINOOVV.",
+        )
 
 
 if __name__ == "__main__":
