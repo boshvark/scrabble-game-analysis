@@ -48,11 +48,12 @@ What to extract:
    - Opponent name (strip any seed/rating suffix like "#1 (2152)" if convenient, or keep the name clearly).
    - Event name, Round number, Date, and Lexicon (such as "CSW", "CSW24", "NWL", "NWL23"; return "" if not written).
 2. Move table:
-   - Contains columns for the player (Rack, Play, Score), a center turn-number column (which may have a header like "86" and handwritten bag counts alongside row numbers—ignore bag counts), and the opponent (Score, Play).
+   - Contains columns for the player (Rack, Play, Score), a center turn-number column (which may have a header like "86" and handwritten bag counts alongside row numbers—ignore bag counts), and the opponent (Score, Play, and an optional narrow Rack column on the far right).
+   - Handwriting convention: ALL tile letters on the scoresheet (racks, plays, unplayed tiles, and the board grid) are written in UPPERCASE block letters (blanks are uppercase letters with a circle drawn around them, never lowercase script). In particular, a single vertical stroke is ALWAYS the letter "I" (never lowercase "l"); the letter "L" always has a horizontal bottom bar.
    - If the player went 2nd ("2nd" circled) and Row 1 of the player's column is blank or marked with an "X" in the Score box, Row 1 MUST have player_move=null and the player's first turn MUST stay on Row 2 (aligned with its printed row number). NEVER shift the left column up by one row!
    - IGNORE scratchpad notes, anagram attempts, or tile-tracking grids anywhere on the page.
    - Clock time: if a remaining clock time is written in or near the Play box (such as "24.-", "18.-", "2.55", "1.03", "0.10"), record it in clock_remaining (null if absent), and NEVER include digits or clock times inside word, score, or cumulative.
-   - Rack column: transcribe all letters and "?" blanks in the rack for that row, stripping any dot or space separating newly drawn tiles from kept tiles. IMPORTANT: players often write a single rack across TWO stacked lines inside ONE row's Rack box (kept leave tiles on the upper line, newly drawn tiles on the lower line). Put the upper line (or full single-line rack) in `rack` and put the lower drawn-tiles line in `rack_drawn` (empty string if single line). NEVER split a two-line rack across two consecutive rows and NEVER drop the upper leave line!
+   - Rack column (player, and optional opponent Rack column on the far right): transcribe all letters and "?" blanks in the rack for that row, stripping any dot or space separating newly drawn tiles from kept tiles. IMPORTANT: players often write a single rack across TWO stacked lines inside ONE row's Rack box (kept leave tiles on the upper line, newly drawn tiles on the lower line; or a narrow opponent Rack box wrapped onto two lines). Put the upper line (or full single-line rack) in `rack` and put the lower line in `rack_drawn` (empty string if single line or blank). NEVER split a two-line rack across two consecutive rows and NEVER drop the upper line!
    - Play column:
      - Circled letters represent BLANKS: write circled letters in LOWERCASE and all natural tiles in UPPERCASE (for example, "EYElIAD", "DELAPsE", "VAGUEsT").
      - Underlined letters represent play-through tiles already on the board: record their 0-based indices in playthrough_indices (empty list if none are underlined or unclear).
@@ -700,7 +701,7 @@ def repair_side_move(
         f"- ONLY set is_phony_withdrawn=true and score=0 if the word AND its tentative score are visibly CROSSED OUT with a line in the image; otherwise keep the real positive turn score!\n"
         f"- If this is the player's side and the Rack cell has TWO stacked lines (kept leave on top, drawn tiles underneath), put the top line in `rack` and the bottom line in `rack_drawn`.\n"
         f"- Check the stacked turn score (top) and cumulative total (bottom) inside the Row {row_number} Score box.\n"
-        f"- Watch for handwritten confusions like I/L/T, O/D/Q, U/V, N/H/M, and R/K/N.\n"
+        f"- Watch for handwritten confusions like O/D/Q, U/V, N/H/M, and R/K/N. All handwritten letters are UPPERCASE block letters, so a single vertical stroke is ALWAYS 'I' (never lowercase 'l'); 'L' always has a bottom horizontal bar.\n"
         f"Return the corrected move JSON."
     )
     with tempfile.TemporaryDirectory() as tmpdir:
