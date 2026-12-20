@@ -24,6 +24,9 @@ def default_lexicon_dirs() -> Tuple[Path, ...]:
     env_dir = os.environ.get("SCRABBLE_LEXICON_DIR")
     if env_dir:
         dirs.append(Path(env_dir).expanduser())
+    magpie_data = os.environ.get("MAGPIE_DATA_DIR")
+    if magpie_data:
+        dirs.append(Path(magpie_data).expanduser() / "lexica")
     dirs.extend(
         [
             Path.home() / "src" / "jvc56" / "MAGPIE" / "data" / "lexica",

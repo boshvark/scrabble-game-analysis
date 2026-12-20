@@ -27,6 +27,7 @@ from scrabble_analysis.extract import (
 )
 from scrabble_analysis.gcg import GcgGame, write_gcg
 from scrabble_analysis.lexicon import load_lexicon
+from scrabble_analysis.magpie import find_magpie_binary, validate_gcg_with_magpie
 from scrabble_analysis.pdf import crop_scoresheet_row_band, prepare_input_images
 from scrabble_analysis.racks import (
     check_rack_continuity,
@@ -390,6 +391,17 @@ def _patch_sheet_move(
     )
 
 
+def _check_magpie_warnings(gcg_path: Path) -> List[str]:
+    """Run strict MAGPIE load validation on a newly written .gcg file when MAGPIE is available."""
+    if find_magpie_binary() is None:
+        return []
+    try:
+        errors = validate_gcg_with_magpie(gcg_path)
+    except Exception as exc:
+        return [f"MAGPIE validation skipped: {exc}"]
+    return [f"MAGPIE strict validation: {err}" for err in errors]
+
+
 def reconstruct_from_json(
     sheet_json_path: Path,
     output_path: Path,
@@ -476,6 +488,7 @@ def reconstruct_from_json(
             )
             gcg_path = output_path / f"{round_tag}_{game.player1_nick}_vs_{game.player2_nick}.gcg"
         gcg_path.write_text(write_gcg(game), encoding="utf-8")
+        warnings.extend(_check_magpie_warnings(gcg_path))
     else:
         if recon.failed_turn_index is not None:
             located = _locate_turn_row(sheet, recon.failed_turn_index)
@@ -630,6 +643,7 @@ def process_scoresheet_input(
             gcg_name = f"{round_tag}_{game.player1_nick}_vs_{game.player2_nick}.gcg"
             gcg_path = output_dir / gcg_name
             gcg_path.write_text(write_gcg(game), encoding="utf-8")
+            warnings.extend(_check_magpie_warnings(gcg_path))
         else:
             review_path = _write_review_bundle(
                 output_dir / "needs_review",
