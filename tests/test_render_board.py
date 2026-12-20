@@ -1,0 +1,158 @@
+"""Unit tests for Woogles-style SVG Scrabble board rendering and Markdown embedding."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import tempfile
+import unittest
+
+from scrabble_analysis.analyze import GameAnalysis, PlayerSummary, TurnAnalysis
+from scrabble_analysis.board import Board, Direction, Placement
+from scrabble_analysis.coach import CoachingNarrative, render_coaching_markdown
+from scrabble_analysis.gcg import parse_gcg
+from scrabble_analysis.render_board import (
+    apply_move_to_board,
+    generate_game_board_svgs,
+    move_slug,
+    render_board_svg,
+)
+
+
+class RenderBoardTests(unittest.TestCase):
+    """Tests for SVG board rendering, move deduplication, and Markdown embedding."""
+
+    def test_render_board_svg_with_blanks_highlight_and_rack(self) -> None:
+        """Verify render_board_svg outputs valid SVG with tiles, circled blanks, gold highlight, and rack."""
+        board = Board()
+        board.apply_placement(Placement(7, 3, Direction.ACROSS, "WEIRd"))
+        svg = render_board_svg(
+            board,
+            highlight_coords={(7, 3), (7, 4), (7, 5), (7, 6), (7, 7)},
+            rack="?ACEMNT",
+        )
+        self.assertTrue(svg.startswith("<svg "))
+        self.assertIn("</svg>", svg)
+        # Verify gold highlight color and purple rack tiles both appear.
+        self.assertIn("#ECA800", svg)
+        self.assertIn("#5D2382", svg)
+        # Verify circled blank elements appear for both board blank 'd' and rack '?'.
+        self.assertGreaterEqual(svg.count("<circle "), 2)
+        self.assertIn(">D</text>", svg)
+
+    def test_move_slug_and_apply_move_to_board(self) -> None:
+        """Verify move_slug normalizes play-through moves and exchanges cleanly."""
+        self.assertEqual(move_slug("15F pI(C)A(Y)UNES"), "15F-pICAYUNES")
+        self.assertEqual(move_slug("(exch OOQU)"), "exch-OOQU")
+        self.assertEqual(move_slug("(pass)"), "pass")
+
+        board = Board()
+        board.apply_placement(Placement(7, 3, Direction.ACROSS, "WEIRD"))
+        opt_board, placed = apply_move_to_board(board, "E5 CEM(E)NTA")
+        # E5..E11 has existing 'E' at E8 (row 7, col 4), so 6 newly placed tiles.
+        self.assertEqual(len(placed), 6)
+        self.assertEqual(opt_board.get(4, 4), "C")
+        self.assertEqual(opt_board.get(7, 4), "E")
+        self.assertEqual(opt_board.get(10, 4), "A")
+
+    def test_generate_game_board_svgs_deduplicates_across_engines(self) -> None:
+        """Verify Macondo and MAGPIE share SVGs when optimal moves agree and split when they disagree."""
+        game = parse_gcg(
+            "#lexicon WOW24\n"
+            "#player1 JohnHopkins John Hopkins\n"
+            "#player2 MikeThelen Mike Thelen\n"
+            ">JohnHopkins: DEIRW 8D WEIRD +26 26\n"
+            ">MikeThelen: ACEEMNT E5 CEM.NTA +44 44\n"
+            ">JohnHopkins: ACDL 6D D.CAL +14 40\n"
+            ">MikeThelen: EIIJOPT D6 .O.IE +17 61\n"
+        )
+        t1_shared = TurnAnalysis(
+            turn_number=2,
+            player="MikeThelen",
+            rack="ACEEMNT",
+            tiles_in_bag=81,
+            phase="Early",
+            played_move="E5 CEM(E)NTA",
+            played_score=44,
+            optimal_move="7A CEMENTA",
+            optimal_score=77,
+            was_optimal=False,
+            win_prob_loss=0.11,
+            mistake_size="LARGE",
+        )
+        t2_macondo = TurnAnalysis(
+            turn_number=4,
+            player="MikeThelen",
+            rack="EIIJOPT",
+            tiles_in_bag=71,
+            phase="Early",
+            played_move="D6 (D)O(W)IE",
+            played_score=17,
+            optimal_move="I7 JOE",
+            optimal_score=29,
+            was_optimal=False,
+            win_prob_loss=0.045,
+            mistake_size="MEDIUM",
+        )
+        t2_magpie = TurnAnalysis(
+            turn_number=4,
+            player="MikeThelen",
+            rack="EIIJOPT",
+            tiles_in_bag=71,
+            phase="Early",
+            played_move="D6 (D)O(W)IE",
+            played_score=17,
+            optimal_move="I7 POI",
+            optimal_score=19,
+            was_optimal=False,
+            win_prob_loss=0.053,
+            mistake_size="MEDIUM",
+        )
+        mac_analysis = GameAnalysis(
+            turns=(t1_shared, t2_macondo),
+            summaries=(PlayerSummary(player="MikeThelen", turns_played=2),),
+            analyzer_version="v0.15",
+        )
+        mag_analysis = GameAnalysis(
+            turns=(t1_shared, t2_magpie),
+            summaries=(PlayerSummary(player="MikeThelen", turns_played=2),),
+            analyzer_version="MAGPIE",
+        )
+        display_turns = {2: 1, 4: 2}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            boards_dir = Path(tmp) / "boards"
+            mac_final, mac_turns = generate_game_board_svgs(
+                game, mac_analysis, boards_dir, display_turns=display_turns
+            )
+            mag_final, mag_turns = generate_game_board_svgs(
+                game, mag_analysis, boards_dir, display_turns=display_turns
+            )
+            self.assertEqual(mac_final, "./boards/final.svg")
+            self.assertEqual(mag_final, "./boards/final.svg")
+            # Turn 1 agrees -> identical SVG path!
+            self.assertEqual(mac_turns[2], "./boards/turn-01-7A-CEMENTA.svg")
+            self.assertEqual(mag_turns[2], "./boards/turn-01-7A-CEMENTA.svg")
+            # Turn 2 disagrees -> distinct SVG paths!
+            self.assertEqual(mac_turns[4], "./boards/turn-02-I7-JOE.svg")
+            self.assertEqual(mag_turns[4], "./boards/turn-02-I7-POI.svg")
+            # Exactly 4 SVG files on disk: final + turn-01 + 2 turn-02 variants.
+            self.assertEqual(len(list(boards_dir.glob("*.svg"))), 4)
+
+            md = render_coaching_markdown(
+                mac_analysis,
+                game=game,
+                coaching=CoachingNarrative(
+                    high_level_summary="Test summary.",
+                    turn_notes={2: "Missed CEMENTA.", 4: "Missed JOE."},
+                ),
+                final_board_svg=mac_final,
+                turn_board_svgs=mac_turns,
+            )
+            self.assertIn("## Final Board", md)
+            self.assertIn("![Final Board](./boards/final.svg)", md)
+            self.assertIn("<details>", md)
+            self.assertIn("![Turn 1 Board: 7A CEMENTA](./boards/turn-01-7A-CEMENTA.svg)", md)
+
+
+if __name__ == "__main__":
+    unittest.main()

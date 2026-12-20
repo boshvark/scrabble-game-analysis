@@ -14,6 +14,7 @@ from scrabble_analysis.analyze import (
     run_macondo_analysis,
 )
 from scrabble_analysis.coach import (
+    _display_turn_numbers,
     annotate_gcg_with_analysis,
     generate_structured_coaching,
     render_coaching_markdown,
@@ -27,6 +28,7 @@ from scrabble_analysis.magpie import (
     validate_gcg_with_magpie,
 )
 from scrabble_analysis.pipeline import process_scoresheet_input, reconstruct_from_json
+from scrabble_analysis.render_board import generate_game_board_svgs
 
 
 def _parse_pages(raw: Optional[str]) -> Optional[List[int]]:
@@ -219,10 +221,24 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
             focus_player=args.player,
         )
 
+    final_board_svg = None
+    turn_board_svgs = None
+    if args.out and not args.no_boards:
+        out_path = Path(args.out)
+        boards_dir = out_path.parent / "boards"
+        final_board_svg, turn_board_svgs = generate_game_board_svgs(
+            game,
+            analysis,
+            boards_dir,
+            display_turns=_display_turn_numbers(analysis, game),
+        )
+
     report = render_coaching_markdown(
         analysis,
         game=game,
         coaching=coaching,
+        final_board_svg=final_board_svg,
+        turn_board_svgs=turn_board_svgs,
     )
 
     if args.annotate_gcg:
@@ -415,6 +431,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-llm",
         action="store_true",
         help="Output only the deterministic engine Markdown tables without calling Gemini.",
+    )
+    p_ana.add_argument(
+        "--no-boards",
+        action="store_true",
+        help="Skip generating Woogles-style SVG board snapshots alongside the Markdown report.",
     )
     p_ana.add_argument(
         "--annotate-gcg",

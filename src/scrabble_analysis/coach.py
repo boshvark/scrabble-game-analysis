@@ -251,6 +251,7 @@ def render_deterministic_summary(
     analysis: GameAnalysis,
     *,
     game: Optional[GcgGame] = None,
+    final_board_svg: Optional[str] = None,
 ) -> str:
     """Render exact Macondo summary metrics and turn-by-turn tables as Markdown."""
     lines: List[str] = []
@@ -296,6 +297,12 @@ def render_deterministic_summary(
                 f"{s.small_mistakes}/{s.medium_mistakes}/{s.large_mistakes} | "
                 f"{s.mistake_index:.2f} | {elo} | {bingos} |"
             )
+        lines.append("")
+
+    if final_board_svg:
+        lines.append("## Final Board")
+        lines.append("")
+        lines.append(f"![Final Board]({final_board_svg})")
         lines.append("")
 
     has_clock = any(t.clock_remaining_seconds is not None for t in analysis.turns)
@@ -539,9 +546,15 @@ def render_coaching_markdown(
     *,
     game: Optional[GcgGame] = None,
     coaching: Optional[CoachingNarrative] = None,
+    final_board_svg: Optional[str] = None,
+    turn_board_svgs: Optional[Dict[int, str]] = None,
 ) -> str:
     """Render the complete Markdown coaching report from deterministic stats and narrative."""
-    deterministic = render_deterministic_summary(analysis, game=game)
+    deterministic = render_deterministic_summary(
+        analysis,
+        game=game,
+        final_board_svg=final_board_svg,
+    )
     if coaching is None:
         return deterministic
 
@@ -595,6 +608,19 @@ def render_coaching_markdown(
             f"- **Turn {disp_turn} (`{t.rack}` — {sev}{clock_part}):** "
             f"Played `{played_disp}` ({t.played_score}) vs. Optimal `{opt_disp}` ({t.optimal_score}). {note}"
         )
+        svg_rel = (turn_board_svgs or {}).get(t.turn_number)
+        if svg_rel:
+            lines.append("")
+            lines.append("  <details>")
+            lines.append(
+                f"  <summary>Board on Turn {disp_turn} — Optimal: <code>{opt_disp}</code> "
+                f"({t.optimal_score}) | Rack: <code>{t.rack}</code></summary>"
+            )
+            lines.append("")
+            lines.append(f"  ![Turn {disp_turn} Board: {opt_disp}]({svg_rel})")
+            lines.append("")
+            lines.append("  </details>")
+            lines.append("")
     lines.append("")
     return "\n".join(lines)
 
