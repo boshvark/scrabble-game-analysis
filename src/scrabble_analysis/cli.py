@@ -19,6 +19,7 @@ from scrabble_analysis.coach import (
     generate_structured_coaching,
     render_coaching_markdown,
 )
+from scrabble_analysis.combine import combine_game_directory
 from scrabble_analysis.extract import DEFAULT_GEMINI_MODEL, GeminiClient
 from scrabble_analysis.gcg import parse_gcg, replay_game, write_gcg
 from scrabble_analysis.magpie import (
@@ -225,12 +226,18 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
     turn_board_svgs = None
     if args.out and not args.no_boards:
         out_path = Path(args.out)
-        boards_dir = out_path.parent / "boards"
+        if out_path.parent.name == "analysis":
+            boards_dir = out_path.parent.parent / "boards"
+            rel_prefix = "../boards"
+        else:
+            boards_dir = out_path.parent / "boards"
+            rel_prefix = "./boards"
         final_board_svg, turn_board_svgs = generate_game_board_svgs(
             game,
             analysis,
             boards_dir,
             display_turns=_display_turn_numbers(analysis, game),
+            relative_prefix=rel_prefix,
         )
 
     report = render_coaching_markdown(
@@ -258,6 +265,27 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
     elif not args.annotate_gcg:
         print(report)
     return 0
+
+
+def _cmd_combine(args: argparse.Namespace) -> int:
+    """Combine Macondo and MAGPIE reports in one or more game directories into analysis.md."""
+    client = None if args.no_llm else GeminiClient(model=args.model)
+    failures = 0
+    for raw_dir in args.game_dirs:
+        game_dir = Path(raw_dir)
+        try:
+            out_path = Path(args.out) if (args.out and len(args.game_dirs) == 1) else None
+            target = combine_game_directory(
+                game_dir,
+                client=client,
+                generate_boards=not args.no_boards,
+                out_path=out_path,
+            )
+            print(f"OK   {target}")
+        except Exception as exc:
+            failures += 1
+            print(f"FAIL {game_dir}: {exc}", file=sys.stderr)
+    return 0 if failures == 0 else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -447,6 +475,36 @@ def build_parser() -> argparse.ArgumentParser:
         help="Prefix tag for #note annotations (default: '<Engine> + Gemini', or '<Engine>' with --no-llm).",
     )
     p_ana.set_defaults(func=_cmd_analyze)
+
+    p_comb = sub.add_parser(
+        "combine",
+        help="Combine Macondo and MAGPIE reports in game directory(s) into a single analysis.md.",
+    )
+    p_comb.add_argument(
+        "game_dirs",
+        nargs="+",
+        help="One or more per-game directories containing a .gcg file and analysis/*.md reports.",
+    )
+    p_comb.add_argument(
+        "--out",
+        help="Optional output path when combining a single game directory (default: <game_dir>/analysis.md).",
+    )
+    p_comb.add_argument(
+        "--model",
+        default=DEFAULT_GEMINI_MODEL,
+        help=f"Gemini model for unified coaching synthesis (default: {DEFAULT_GEMINI_MODEL}).",
+    )
+    p_comb.add_argument(
+        "--no-llm",
+        action="store_true",
+        help="Combine existing engine coaching notes deterministically without calling Gemini.",
+    )
+    p_comb.add_argument(
+        "--no-boards",
+        action="store_true",
+        help="Skip generating or linking SVG board snapshots.",
+    )
+    p_comb.set_defaults(func=_cmd_combine)
 
     return parser
 

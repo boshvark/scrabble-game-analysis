@@ -510,6 +510,52 @@ def replay_board_states(game: GcgGame) -> Tuple[Board, Set[Tuple[int, int]], Dic
     return board, last_play_coords, pre_turn_boards
 
 
+def ensure_turn_board_svg(
+    pre_board: Board,
+    rack: str,
+    optimal_move: str,
+    optimal_score: int,
+    played_move: str,
+    played_score: int,
+    display_turn: int,
+    boards_dir: Path,
+    *,
+    relative_prefix: str = "./boards",
+    overwrite: bool = False,
+) -> str:
+    """Create a per-turn mistake SVG if needed and return its relative Markdown path."""
+    boards_dir.mkdir(parents=True, exist_ok=True)
+    slug = move_slug(optimal_move)
+    filename = f"turn-{display_turn:02d}-{slug}.svg"
+    svg_path = boards_dir / filename
+    if overwrite or not svg_path.exists():
+        opt_board, opt_coords = apply_move_to_board(pre_board, optimal_move)
+        play_board, play_coords = apply_move_to_board(pre_board, played_move)
+        played_overlay = {
+            pos: ch
+            for pos in play_coords
+            if (ch := play_board.get(pos[0], pos[1])) is not None
+        }
+        unseen = compute_unseen_tiles(pre_board, rack)
+        svg_path.write_text(
+            render_board_svg(
+                opt_board,
+                highlight_coords=opt_coords,
+                played_overlay=played_overlay,
+                optimal_label=format_move_legend_label(
+                    pre_board, rack, optimal_move, optimal_score
+                ),
+                played_label=format_move_legend_label(
+                    pre_board, rack, played_move, played_score
+                ),
+                rack=rack,
+                unseen_tiles=unseen,
+            ),
+            encoding="utf-8",
+        )
+    return f"{relative_prefix}/{filename}"
+
+
 def generate_game_board_svgs(
     game: GcgGame,
     analysis: GameAnalysis,
@@ -521,7 +567,7 @@ def generate_game_board_svgs(
 ) -> Tuple[str, Dict[int, str]]:
     """Generate final and per-mistake-turn board SVGs, reusing identical move SVGs across engines."""
     boards_dir.mkdir(parents=True, exist_ok=True)
-    final_board, last_play_coords, pre_turn_boards = replay_board_states(game)
+    final_board, _last_play_coords, pre_turn_boards = replay_board_states(game)
 
     final_svg_path = boards_dir / "final.svg"
     if not final_svg_path.exists():
@@ -540,34 +586,16 @@ def generate_game_board_svgs(
         if pre_board is None:
             continue
         disp_turn = (display_turns or {}).get(t.turn_number, t.turn_number)
-        slug = move_slug(t.optimal_move)
-        filename = f"turn-{disp_turn:02d}-{slug}.svg"
-        svg_path = boards_dir / filename
-        if not svg_path.exists():
-            opt_board, opt_coords = apply_move_to_board(pre_board, t.optimal_move)
-            play_board, play_coords = apply_move_to_board(pre_board, t.played_move)
-            played_overlay = {
-                pos: ch
-                for pos in play_coords
-                if (ch := play_board.get(pos[0], pos[1])) is not None
-            }
-            unseen = compute_unseen_tiles(pre_board, t.rack)
-            svg_path.write_text(
-                render_board_svg(
-                    opt_board,
-                    highlight_coords=opt_coords,
-                    played_overlay=played_overlay,
-                    optimal_label=format_move_legend_label(
-                        pre_board, t.rack, t.optimal_move, t.optimal_score
-                    ),
-                    played_label=format_move_legend_label(
-                        pre_board, t.rack, t.played_move, t.played_score
-                    ),
-                    rack=t.rack,
-                    unseen_tiles=unseen,
-                ),
-                encoding="utf-8",
-            )
-        turn_svg_rel[t.turn_number] = f"{relative_prefix}/{filename}"
+        turn_svg_rel[t.turn_number] = ensure_turn_board_svg(
+            pre_board,
+            t.rack,
+            t.optimal_move,
+            t.optimal_score,
+            t.played_move,
+            t.played_score,
+            disp_turn,
+            boards_dir,
+            relative_prefix=relative_prefix,
+        )
 
     return final_rel, turn_svg_rel
