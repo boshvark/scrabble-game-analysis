@@ -17,17 +17,30 @@ from scrabble_analysis.extract import GeminiClient
 from scrabble_analysis.gcg import EventKind, GcgGame, parse_gcg
 from scrabble_analysis.render_board import (
     build_score_header,
+    compute_unseen_tiles,
     ensure_position_board_svg,
     ensure_turn_board_svg,
     render_board_svg,
     replay_board_and_score_states,
 )
+from scrabble_analysis.sim_details import (
+    TurnDeepContext,
+    analyze_move_hotspots,
+    format_sim_comparison_table,
+    run_macondo_turn_sim_details,
+    summarize_unseen_pool,
+)
+
+DEFAULT_COMBINED_COACH_MODEL = "gemini-3.5-flash"
 
 _COMBINED_COACH_PROMPT = """You are an expert tournament Scrabble coach (2000+ CSW/NWL/WOW level) writing a single unified post-game analysis that synthesizes evaluations from BOTH Macondo and MAGPIE for an experienced tournament player.
-Avoid beginner advice. Focus on concrete Scrabble strategy:
-- Rack leave quality, vowel/consonant balance, duplicate shedding, Q/power-tile handling, and exchange vs. play decisions.
-- Board geometry, opening/closing triple-word lanes, and score-aware play.
-- Pre-endgame (PEG) and endgame tempo, spread preservation, and tile tracking.
+Avoid beginner advice. Focus on concrete, quantitative Scrabble strategy:
+- Whenever `sim_details` is provided for a turn, use its exact numbers to explain WHY the optimal play beats the played move—NEVER guess! Distinguish clearly between:
+  1. Immediate scoring (`score` difference),
+  2. Leave quality & tile turnover (`leave_value`, plus `your_mean_score` and `your_bingo_pct` on Ply 2), and
+  3. Opponent counterplay / defense (`opp_mean_score` and `opp_bingo_pct` on Ply 1, plus any `board_hotspots` like opening a 3W lane or exposing a vowel next to a 3W/2W).
+  For example, if the played move actually gives the opponent a LOWER average score on Ply 1, state that it is NOT a defensive mistake and explain the real cause (such as a worse leave/turnover on Ply 2).
+- Use `score_before`, `unseen_pool` (vowel/consonant ratio and remaining power tiles), and `opponent_endgame_rack` (when bag=0) to ground strategic explanations in the actual game state.
 - Time management: whenever clock_remaining is present, explicitly note whether mistakes occurred in time trouble (<= 3:00 left).
 - Engine synthesis: when Macondo and MAGPIE agree, give one unified strategic explanation without repeating yourself. When they disagree on the optimal move or mistake severity, briefly explain the contrast (e.g., spread/equity vs. win-probability focus, or different preferred leaves/placements).
 - Unchallenged phonies in MAGPIE: if a played move ends with an asterisk (e.g., "N1 SuNSAFE*") and MAGPIE scores it as 0 while Macondo scores it at face value, explain that it was an unchallenged phony that stayed on the board, which MAGPIE penalizes as if challenged off.
@@ -36,16 +49,17 @@ Tone and calibration:
 - Be candid, objective, and matter-of-fact, like a peer reviewing a game over the board.
 - Avoid flattery, hype, and sports-commentator praise. Do NOT use words like "brilliant", "exceptional", "mastery", "commanding", "impressive", "sharp", "superb", or "strong performance".
 - Calibrate your assessment strictly to the engine metrics (mistake index, average win% loss, estimated ELO, and medium/large mistake counts). If either engine flags medium or large mistakes, state plainly that the game had costly inaccuracies—even if the player won.
-- Do not over-praise routine or forced optimal plays; simply note what made the play correct (e.g., leave, scoring, or board control).
+- Readability over raw numbers: the reader ALREADY sees all exact scores, leaves, win% losses, equity deltas, and 2-ply sim averages in the bullets and table right next to your text. Do NOT clutter the coaching prose by repeating raw scores, win percentages, equity decimals, or leave-value decimals unless a specific figure is genuinely essential to make a point (for example, a dramatic opponent bingo-rate swing or a large score deficit). Focus on clear, human-readable strategic reasoning (WHY the leave is weak/strong, WHY the board lane is dangerous, WHY the tile turnover or defense matters).
+- Do not over-praise routine or forced optimal plays; keep optimal turn notes crisp (1 sentence), and give 2-3 specific, insightful sentences on Small, Medium, and Large mistakes explaining the exact strategic tradeoff.
 
-Use ONLY the exact moves, scores, leaves, win probabilities, equities, and clock times provided in the JSON data below. Do not invent coordinates or moves not in the data.
+Use ONLY the exact moves, scores, leaves, win probabilities, equities, sim stats, hotspots, unseen counts, and clock times provided in the JSON data below. Do not invent coordinates, threats, or moves not in the data.
 Move notation: whenever you refer to a move from the JSON (played or optimal), copy its word spelling VERBATIM, preserving parentheses around play-through tiles and lowercase blank letters (for example, write "15F pI(C)A(Y)UNES", "13I JEF(E)S", "3B jANnIES"). NEVER strip parentheses, drop parenthesized letters, or re-spell move words.
 
 Return JSON with:
 - high_level_summary: 3-4 concise, objective sentences summarizing the final result, overall accuracy calibrated to both engines' numbers, and the main errors or turning points.
 - key_takeaways: list of 3 concrete, actionable strategic takeaways grounded in the specific mistakes from this game (each 1-2 sentences).
 - clock_review: 2-3 matter-of-fact sentences reviewing clock usage and any time-trouble mistakes (or noting no clock times were recorded).
-- turn_notes: one concise, coherent 1-2 sentence coaching note for EVERY turn in the input turns list, synthesizing both engines into a single note without hype.
+- turn_notes: one coherent coaching note for EVERY turn in the input turns list (1 sentence on optimal turns; 2-3 concrete sentences on mistake turns citing the actual driving factors from sim_details, leaves, pool balance, or board hotspots).
 """
 
 _MOVE_CELL_RE = re.compile(
@@ -346,10 +360,81 @@ def _align_turns(
     return [(turn, player, mac_map.get((turn, player)), mag_map.get((turn, player))) for turn, player in order]
 
 
+def collect_turn_deep_contexts(
+    gcg_path: Path,
+    game: GcgGame,
+    *,
+    macondo: Optional[ParsedEngineReport] = None,
+    magpie: Optional[ParsedEngineReport] = None,
+    run_sim: bool = True,
+    sim_seconds: float = 1.5,
+) -> Dict[int, TurnDeepContext]:
+    """Gather score context, unseen pool, board hotspots, and Macondo 2-ply sim details for mistake turns."""
+    _fb, _lc, pre_turn_boards, _fs, pre_turn_scores = replay_board_and_score_states(game)
+    ply_map = _player_turn_to_ply_map(game)
+    contexts: Dict[int, TurnDeepContext] = {}
+
+    for turn_num, player, mac_t, mag_t in _align_turns(macondo, magpie):
+        ref = mac_t or mag_t
+        if ref is None:
+            continue
+        ply = ply_map.get((player, turn_num))
+        if ply is None or ply not in pre_turn_boards:
+            continue
+        pre_board = pre_turn_boards[ply]
+        left_nm, left_sc, right_nm, right_sc = build_score_header(
+            game, pre_turn_scores.get(ply, {}), left_player_nick=player
+        )
+        diff = left_sc - right_sc
+        diff_str = f"{diff:+d}" if diff != 0 else "Tied"
+        score_before = f"{left_nm} {left_sc} – {right_nm} {right_sc} ({diff_str})"
+        unseen_summary = summarize_unseen_pool(pre_board, ref.rack)
+        opp_endgame = (
+            compute_unseen_tiles(pre_board, ref.rack) if ref.tiles_in_bag == 0 else None
+        )
+
+        is_mistake = any(
+            t is not None and (not t.was_optimal) for t in (mac_t, mag_t)
+        )
+        hotspots: Dict[str, Tuple[str, ...]] = {}
+        move_stats: Dict[str, Any] = {}
+        if is_mistake:
+            cand_moves: List[str] = [ref.played_move]
+            for t in (mac_t, mag_t):
+                if t is not None and t.optimal_move not in cand_moves:
+                    cand_moves.append(t.optimal_move)
+            for mv in cand_moves:
+                hs = analyze_move_hotspots(pre_board, mv)
+                if hs:
+                    hotspots[mv] = hs
+            if run_sim and ref.tiles_in_bag > 0 and len(cand_moves) >= 2:
+                try:
+                    move_stats = run_macondo_turn_sim_details(
+                        gcg_path,
+                        ply - 1,
+                        cand_moves,
+                        sim_seconds=sim_seconds,
+                    )
+                except Exception:
+                    move_stats = {}
+
+        contexts[turn_num] = TurnDeepContext(
+            turn=turn_num,
+            score_before=score_before,
+            unseen_summary=unseen_summary,
+            move_stats=move_stats,
+            hotspots_by_move=hotspots,
+            opponent_endgame_rack=opp_endgame,
+        )
+    return contexts
+
+
 def _build_combined_coaching_context(
     game: GcgGame,
     macondo: Optional[ParsedEngineReport],
     magpie: Optional[ParsedEngineReport],
+    *,
+    deep_contexts: Optional[Dict[int, TurnDeepContext]] = None,
 ) -> Dict[str, Any]:
     """Build a compact JSON payload of both engines' metrics and turns for Gemini synthesis."""
     final_scores = {game.player1_nick: 0, game.player2_nick: 0}
@@ -406,6 +491,32 @@ def _build_combined_coaching_context(
                 _canonical_move_key(mac_t.optimal_move)
                 == _canonical_move_key(mag_t.optimal_move)
             )
+        dc = (deep_contexts or {}).get(turn_num)
+        if dc is not None:
+            entry["score_before"] = dc.score_before
+            entry["unseen_pool"] = dc.unseen_summary
+            if dc.opponent_endgame_rack is not None:
+                entry["opponent_endgame_rack"] = dc.opponent_endgame_rack
+            if dc.hotspots_by_move:
+                entry["board_hotspots"] = {
+                    mv: list(notes) for mv, notes in dc.hotspots_by_move.items()
+                }
+            if dc.move_stats:
+                entry["sim_details"] = {
+                    st.move: {
+                        "leave": st.leave,
+                        "score": st.score,
+                        "leave_value": st.leave_value,
+                        "sim_win_pct": st.sim_win_pct,
+                        "sim_equity": st.sim_equity,
+                        "opp_mean_score": st.opp_mean_score,
+                        "opp_bingo_pct": st.opp_bingo_pct,
+                        "your_mean_score": st.your_mean_score,
+                        "your_bingo_pct": st.your_bingo_pct,
+                        "iterations": st.iterations,
+                    }
+                    for st in dc.move_stats.values()
+                }
         turns_payload.append(entry)
 
     return {
@@ -426,9 +537,12 @@ def generate_combined_coaching(
     *,
     macondo: Optional[ParsedEngineReport] = None,
     magpie: Optional[ParsedEngineReport] = None,
+    deep_contexts: Optional[Dict[int, TurnDeepContext]] = None,
 ) -> CoachingNarrative:
     """Call Gemini once to synthesize a unified coaching narrative across both engines."""
-    context = _build_combined_coaching_context(game, macondo, magpie)
+    context = _build_combined_coaching_context(
+        game, macondo, magpie, deep_contexts=deep_contexts
+    )
     prompt = (
         f"{_COMBINED_COACH_PROMPT}\n\n"
         f"Structured dual-engine game analysis JSON:\n```json\n"
@@ -726,6 +840,7 @@ def render_combined_markdown(
     final_board_svg: Optional[str] = None,
     turn_board_svgs: Optional[Dict[int, List[Tuple[str, str, int, str]]]] = None,
     turn_position_svgs: Optional[Dict[int, str]] = None,
+    deep_contexts: Optional[Dict[int, TurnDeepContext]] = None,
     macondo_report_link: Optional[str] = "./analysis/macondo.md",
     magpie_report_link: Optional[str] = "./analysis/magpie.md",
 ) -> str:
@@ -919,6 +1034,33 @@ def render_combined_markdown(
             if note:
                 lines.append(f"- **Coaching:** {note}")
 
+            dc = (deep_contexts or {}).get(turn_num)
+            if dc is not None and dc.move_stats:
+                opt_targets: List[Tuple[str, str]] = []
+                if mac_t is not None and mag_t is not None:
+                    if _canonical_move_key(mac_t.optimal_move) == _canonical_move_key(
+                        mag_t.optimal_move
+                    ):
+                        opt_targets.append(("Optimal", mac_t.optimal_move))
+                    else:
+                        if not mac_t.was_optimal:
+                            opt_targets.append(("Macondo Opt", mac_t.optimal_move))
+                        if not mag_t.was_optimal:
+                            opt_targets.append(("MAGPIE Opt", mag_t.optimal_move))
+                        if not opt_targets:
+                            opt_targets.append(("Macondo Opt", mac_t.optimal_move))
+                elif mac_t is not None:
+                    opt_targets.append(("Optimal", mac_t.optimal_move))
+                elif mag_t is not None:
+                    opt_targets.append(("Optimal", mag_t.optimal_move))
+
+                sim_table = format_sim_comparison_table(
+                    ref.played_move, opt_targets, dc.move_stats
+                )
+                if sim_table:
+                    lines.append("")
+                    lines.append(sim_table)
+
             svgs = (turn_board_svgs or {}).get(turn_num)
             pos_svg = (turn_position_svgs or {}).get(turn_num)
             if svgs or pos_svg:
@@ -978,13 +1120,16 @@ def combine_game_directory(
     generate_boards: bool = True,
     overwrite_boards: bool = False,
     reuse_existing_coaching: bool = False,
+    deep_analysis: bool = True,
+    sim_seconds: float = 1.5,
     out_path: Optional[Path] = None,
 ) -> Path:
     """Combine available Macondo and MAGPIE reports in game_dir into a single analysis.md."""
     gcg_files = sorted(game_dir.glob("*.gcg"))
     if not gcg_files:
         raise FileNotFoundError(f"No .gcg file found in {game_dir}")
-    game = parse_gcg(gcg_files[0].read_text(encoding="utf-8"))
+    gcg_path = gcg_files[0]
+    game = parse_gcg(gcg_path.read_text(encoding="utf-8"))
 
     analysis_subdir = game_dir / "analysis"
     mac_path = (
@@ -1026,6 +1171,17 @@ def combine_game_directory(
             overwrite=overwrite_boards,
         )
 
+    deep_contexts: Optional[Dict[int, TurnDeepContext]] = None
+    if deep_analysis:
+        deep_contexts = collect_turn_deep_contexts(
+            gcg_path,
+            game,
+            macondo=macondo,
+            magpie=magpie,
+            run_sim=True,
+            sim_seconds=sim_seconds,
+        )
+
     target = out_path or (game_dir / "analysis.md")
     coaching: Optional[CoachingNarrative] = None
     if reuse_existing_coaching and target.exists():
@@ -1037,6 +1193,7 @@ def combine_game_directory(
                 client,
                 macondo=macondo,
                 magpie=magpie,
+                deep_contexts=deep_contexts,
             )
         else:
             coaching = _deterministic_fallback_coaching(macondo, magpie)
@@ -1056,6 +1213,7 @@ def combine_game_directory(
         final_board_svg=final_svg,
         turn_board_svgs=turn_svgs,
         turn_position_svgs=position_svgs,
+        deep_contexts=deep_contexts,
         macondo_report_link=mac_rel,
         magpie_report_link=mag_rel,
     )

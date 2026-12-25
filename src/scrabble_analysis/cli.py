@@ -19,7 +19,7 @@ from scrabble_analysis.coach import (
     generate_structured_coaching,
     render_coaching_markdown,
 )
-from scrabble_analysis.combine import combine_game_directory
+from scrabble_analysis.combine import DEFAULT_COMBINED_COACH_MODEL, combine_game_directory
 from scrabble_analysis.extract import DEFAULT_GEMINI_MODEL, GeminiClient
 from scrabble_analysis.gcg import parse_gcg, replay_game, write_gcg
 from scrabble_analysis.magpie import (
@@ -279,6 +279,8 @@ def _cmd_combine(args: argparse.Namespace) -> int:
                 game_dir,
                 client=client,
                 generate_boards=not args.no_boards,
+                deep_analysis=not args.no_deep,
+                sim_seconds=args.sim_seconds,
                 out_path=out_path,
             )
             print(f"OK   {target}")
@@ -491,8 +493,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_comb.add_argument(
         "--model",
-        default=DEFAULT_GEMINI_MODEL,
-        help=f"Gemini model for unified coaching synthesis (default: {DEFAULT_GEMINI_MODEL}).",
+        default=DEFAULT_COMBINED_COACH_MODEL,
+        help=f"Gemini model for unified coaching synthesis (default: {DEFAULT_COMBINED_COACH_MODEL}).",
     )
     p_comb.add_argument(
         "--no-llm",
@@ -503,6 +505,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-boards",
         action="store_true",
         help="Skip generating or linking SVG board snapshots.",
+    )
+    p_comb.add_argument(
+        "--no-deep",
+        action="store_true",
+        help="Skip per-ply Macondo sim details and board-hotspot enrichment on mistake turns.",
+    )
+    p_comb.add_argument(
+        "--sim-seconds",
+        type=float,
+        default=1.5,
+        help="Macondo 2-ply sim duration in seconds per mistake turn (default: 1.5).",
     )
     p_comb.set_defaults(func=_cmd_combine)
 

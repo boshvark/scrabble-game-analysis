@@ -164,6 +164,7 @@ class CombineTests(unittest.TestCase):
                 game_dir,
                 client=_FakeGeminiClient(),  # type: ignore[arg-type]
                 generate_boards=True,
+                deep_analysis=False,
             )
             self.assertEqual(out_path, game_dir / "analysis.md")
             content = out_path.read_text(encoding="utf-8")
