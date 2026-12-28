@@ -25,6 +25,7 @@ from scrabble_analysis.render_board import (
 )
 from scrabble_analysis.sim_details import (
     TurnDeepContext,
+    _canonical_key as _sim_canonical_key,
     analyze_move_hotspots,
     format_sim_comparison_table,
     run_macondo_turn_sim_details,
@@ -417,6 +418,17 @@ def collect_turn_deep_contexts(
                     )
                 except Exception:
                     move_stats = {}
+        elif run_sim and ref.tiles_in_bag > 0:
+            # Run a brief 1-move simulation on optimal turns to capture the opponent Ply-1 heat map.
+            try:
+                move_stats = run_macondo_turn_sim_details(
+                    gcg_path,
+                    ply - 1,
+                    [ref.played_move],
+                    sim_seconds=min(0.5, sim_seconds),
+                )
+            except Exception:
+                move_stats = {}
 
         contexts[turn_num] = TurnDeepContext(
             turn=turn_num,
@@ -652,17 +664,38 @@ def parse_existing_combined_coaching(md_text: str) -> Optional[CoachingNarrative
     )
 
 
+_SEVERITY_RANK = {
+    "OPTIMAL": 0,
+    "SUBOPTIMAL": 1,
+    "SMALL": 2,
+    "MEDIUM": 3,
+    "LARGE": 4,
+}
+
+
+def _worst_severity(
+    mac_t: Optional[ParsedEngineTurn],
+    mag_t: Optional[ParsedEngineTurn],
+) -> str:
+    """Return the most severe rating across available engines for coloring the Played move."""
+    severities = [t.severity for t in (mac_t, mag_t) if t is not None]
+    if not severities:
+        return "OPTIMAL"
+    return max(severities, key=lambda s: _SEVERITY_RANK.get(s, 1))
+
+
 def ensure_combined_board_svgs(
     game: GcgGame,
     boards_dir: Path,
     *,
     macondo: Optional[ParsedEngineReport] = None,
     magpie: Optional[ParsedEngineReport] = None,
+    deep_contexts: Optional[Dict[int, TurnDeepContext]] = None,
     include_severities: Optional[Sequence[str]] = None,
     relative_prefix: str = "./boards",
     overwrite: bool = False,
 ) -> Tuple[str, Dict[int, List[Tuple[str, str, int, str]]], Dict[int, str]]:
-    """Ensure final, spoiler-free position, and per-turn move SVGs exist for all matching turns."""
+    """Ensure final, spoiler-free position, severity-colored Played, and Green Optimal heatmap SVGs exist."""
     boards_dir.mkdir(parents=True, exist_ok=True)
     final_board, _last_coords, pre_turn_boards, final_scores, pre_turn_scores = (
         replay_board_and_score_states(game)
@@ -687,7 +720,7 @@ def ensure_combined_board_svgs(
     sev_set = (
         {s.upper() for s in include_severities} if include_severities is not None else None
     )
-    # Map display_turn -> list of (label, optimal_move, optimal_score, svg_rel_path).
+    # Map display_turn -> list of (label, move, score, svg_rel_path).
     turn_svgs: Dict[int, List[Tuple[str, str, int, str]]] = {}
     position_svgs: Dict[int, str] = {}
 
@@ -721,82 +754,103 @@ def ensure_combined_board_svgs(
             overwrite=overwrite,
         )
 
+        dc = (deep_contexts or {}).get(turn_num)
+
+        def _hm_for(mv: str) -> Optional[Tuple[Tuple[float, ...], ...]]:
+            if dc is None:
+                return None
+            st = dc.move_stats.get(_sim_canonical_key(mv))
+            return st.opp_heatmap if st is not None else None
+
         played_key = _canonical_move_key(ref.played_move)
+        worst_sev = _worst_severity(mac_t, mag_t)
         entries: List[Tuple[str, str, int, str]] = []
 
+        # Collect distinct optimal moves that differ from Played (or all if Played is optimal).
+        opt_items: List[Tuple[str, ParsedEngineTurn]] = []
         if mac_t is not None and mag_t is not None:
             mac_key = _canonical_move_key(mac_t.optimal_move)
             mag_key = _canonical_move_key(mag_t.optimal_move)
             if mac_key == mag_key:
-                rel = ensure_turn_board_svg(
-                    pre_board,
-                    mac_t.rack,
-                    mac_t.optimal_move,
-                    mac_t.optimal_score,
-                    mac_t.played_move,
-                    mac_t.played_score,
-                    turn_num,
-                    boards_dir,
-                    score_header=score_hdr,
-                    relative_prefix=relative_prefix,
-                    overwrite=overwrite,
-                )
-                entries.append(
-                    ("Macondo & MAGPIE", mac_t.optimal_move, mac_t.optimal_score, rel)
-                )
+                opt_items.append(("Optimal (Macondo & MAGPIE)", mac_t))
             else:
-                if mac_key != played_key or (sev_set is None) or (mac_t.severity in sev_set):
-                    rel_mac = ensure_turn_board_svg(
-                        pre_board,
-                        mac_t.rack,
-                        mac_t.optimal_move,
-                        mac_t.optimal_score,
-                        mac_t.played_move,
-                        mac_t.played_score,
-                        turn_num,
-                        boards_dir,
-                        score_header=score_hdr,
-                        relative_prefix=relative_prefix,
-                        overwrite=overwrite,
-                    )
-                    entries.append(
-                        ("Macondo", mac_t.optimal_move, mac_t.optimal_score, rel_mac)
-                    )
-                if mag_key != played_key or (sev_set is None) or (mag_t.severity in sev_set):
-                    rel_mag = ensure_turn_board_svg(
-                        pre_board,
-                        mag_t.rack,
-                        mag_t.optimal_move,
-                        mag_t.optimal_score,
-                        mag_t.played_move,
-                        mag_t.played_score,
-                        turn_num,
-                        boards_dir,
-                        score_header=score_hdr,
-                        relative_prefix=relative_prefix,
-                        overwrite=overwrite,
-                    )
-                    entries.append(
-                        ("MAGPIE", mag_t.optimal_move, mag_t.optimal_score, rel_mag)
-                    )
-        else:
-            only_t = mac_t or mag_t
-            assert only_t is not None
-            label = "Macondo" if mac_t is not None else "MAGPIE"
+                opt_items.append(("Macondo Optimal", mac_t))
+                opt_items.append(("MAGPIE Optimal", mag_t))
+        elif mac_t is not None:
+            opt_items.append(("Optimal (Macondo)", mac_t))
+        elif mag_t is not None:
+            opt_items.append(("Optimal (MAGPIE)", mag_t))
+
+        all_opt_same_as_played = all(
+            _canonical_move_key(t.optimal_move) == played_key for _, t in opt_items
+        )
+
+        if all_opt_same_as_played and worst_sev == "OPTIMAL":
+            # Single clean green SVG for an optimal turn.
             rel = ensure_turn_board_svg(
                 pre_board,
-                only_t.rack,
-                only_t.optimal_move,
-                only_t.optimal_score,
-                only_t.played_move,
-                only_t.played_score,
+                ref.rack,
+                ref.played_move,
+                ref.played_score,
+                ref.played_move,
+                ref.played_score,
                 turn_num,
                 boards_dir,
                 score_header=score_hdr,
+                highlight_severity="OPTIMAL",
+                label_prefix="Optimal (Played)",
+                heatmap=_hm_for(ref.played_move),
+                show_played_overlay=False,
                 relative_prefix=relative_prefix,
                 overwrite=overwrite,
             )
-            entries.append((label, only_t.optimal_move, only_t.optimal_score, rel))
+            entries.append(("Optimal (Played)", ref.played_move, ref.played_score, rel))
+        else:
+            # Separate severity-colored Played SVG with its own opponent heat map.
+            sev_name = severity_display_name(worst_sev)
+            played_label = f"Played ({sev_name})"
+            rel_played = ensure_turn_board_svg(
+                pre_board,
+                ref.rack,
+                ref.played_move,
+                ref.played_score,
+                ref.played_move,
+                ref.played_score,
+                turn_num,
+                boards_dir,
+                score_header=score_hdr,
+                highlight_severity=worst_sev,
+                label_prefix=played_label,
+                heatmap=_hm_for(ref.played_move),
+                show_played_overlay=False,
+                filename_prefix="played",
+                relative_prefix=relative_prefix,
+                overwrite=overwrite,
+            )
+            entries.append((played_label, ref.played_move, ref.played_score, rel_played))
+
+            # Separate green Optimal SVG(s) for any optimal move distinct from Played.
+            for label, opt_t in opt_items:
+                if _canonical_move_key(opt_t.optimal_move) == played_key:
+                    continue
+                rel_opt = ensure_turn_board_svg(
+                    pre_board,
+                    opt_t.rack,
+                    opt_t.optimal_move,
+                    opt_t.optimal_score,
+                    opt_t.played_move,
+                    opt_t.played_score,
+                    turn_num,
+                    boards_dir,
+                    score_header=score_hdr,
+                    highlight_severity="OPTIMAL",
+                    label_prefix="Optimal",
+                    heatmap=_hm_for(opt_t.optimal_move),
+                    show_played_overlay=False,
+                    relative_prefix=relative_prefix,
+                    overwrite=overwrite,
+                )
+                entries.append((label, opt_t.optimal_move, opt_t.optimal_score, rel_opt))
 
         if entries:
             turn_svgs[turn_num] = entries
@@ -1069,7 +1123,7 @@ def render_combined_markdown(
                 if svgs and len(svgs) == 1:
                     eng_label, opt_move, opt_score, svg_rel = svgs[0]
                     lines.append(
-                        f"<summary>Board on Turn {turn_num} — Optimal ({eng_label}): "
+                        f"<summary>Board on Turn {turn_num} — {eng_label}: "
                         f"<code>{opt_move}</code> ({opt_score}) | Rack: <code>{ref.rack}</code></summary>"
                     )
                     if pos_svg:
@@ -1095,7 +1149,7 @@ def render_combined_markdown(
                         )
                     for eng_label, opt_move, opt_score, svg_rel in svgs:
                         lines.append("")
-                        lines.append(f"**{eng_label} Optimal:** `{opt_move}` ({opt_score})")
+                        lines.append(f"**{eng_label}:** `{opt_move}` ({opt_score})")
                         lines.append("")
                         lines.append(
                             f"![Turn {turn_num} Board ({eng_label}): {opt_move}]({svg_rel})"
@@ -1158,19 +1212,6 @@ def combine_game_directory(
         else None
     )
 
-    final_svg: Optional[str] = None
-    turn_svgs: Optional[Dict[int, List[Tuple[str, str, int, str]]]] = None
-    position_svgs: Optional[Dict[int, str]] = None
-    if generate_boards:
-        final_svg, turn_svgs, position_svgs = ensure_combined_board_svgs(
-            game,
-            game_dir / "boards",
-            macondo=macondo,
-            magpie=magpie,
-            relative_prefix="./boards",
-            overwrite=overwrite_boards,
-        )
-
     deep_contexts: Optional[Dict[int, TurnDeepContext]] = None
     if deep_analysis:
         deep_contexts = collect_turn_deep_contexts(
@@ -1180,6 +1221,20 @@ def combine_game_directory(
             magpie=magpie,
             run_sim=True,
             sim_seconds=sim_seconds,
+        )
+
+    final_svg: Optional[str] = None
+    turn_svgs: Optional[Dict[int, List[Tuple[str, str, int, str]]]] = None
+    position_svgs: Optional[Dict[int, str]] = None
+    if generate_boards:
+        final_svg, turn_svgs, position_svgs = ensure_combined_board_svgs(
+            game,
+            game_dir / "boards",
+            macondo=macondo,
+            magpie=magpie,
+            deep_contexts=deep_contexts,
+            relative_prefix="./boards",
+            overwrite=overwrite_boards,
         )
 
     target = out_path or (game_dir / "analysis.md")

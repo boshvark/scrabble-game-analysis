@@ -192,6 +192,28 @@ class RenderBoardTests(unittest.TestCase):
         self.assertIn('fill="#7A7A8C"', tied_svg)
         self.assertIn(">Tied</text>", tied_svg)
 
+    def test_heatmap_charcoal_dots_and_severity_tile_palettes(self) -> None:
+        """Verify charcoal heatmap dots with white halo and severity-coded tile colors render cleanly."""
+        board = Board()
+        board.apply_placement(Placement(7, 7, Direction.ACROSS, "CAT"))
+        heat = [[0.0] * 15 for _ in range(15)]
+        heat[0][0] = 0.9  # Empty 3W square -> should render a charcoal dot.
+        heat[7][7] = 1.0  # Occupied square -> should NOT render a dot.
+        heat[0][1] = 0.05  # Below threshold -> should NOT render a dot.
+        svg = render_board_svg(
+            board,
+            highlight_coords={(7, 7), (7, 8), (7, 9)},
+            highlight_severity="MEDIUM",
+            optimal_label="8H CAT (10)",
+            optimal_prefix="Played (Medium)",
+            heatmap=heat,
+        )
+        self.assertIn('fill="#EA580C"', svg)
+        self.assertIn("Played (Medium): 8H CAT (10)", svg)
+        self.assertIn('fill="#1E293B"', svg)
+        self.assertIn('stroke="#FFFFFF"', svg)
+        self.assertIn("Opp Ply-1 Heat", svg)
+
 
 if __name__ == "__main__":
     unittest.main()

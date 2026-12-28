@@ -46,6 +46,17 @@ _COLOR_HIGHLIGHT_FG = "#222222"
 _COLOR_HIGHLIGHT_BLANK_CIRCLE = "#FFF3C4"
 _COLOR_HIGHLIGHT_BLANK_FG = "#222222"
 
+# Severity-coded tile palettes matching the analysis emoji colors: (bg, fg, blank_circle, blank_fg).
+SEVERITY_TILE_PALETTES: Dict[str, Tuple[str, str, str, str]] = {
+    "OPTIMAL": ("#1E8E3E", "#FFFFFF", "#C8E6C9", "#14532D"),
+    "SMALL": ("#EAB308", "#222222", "#FEF9C3", "#222222"),
+    "SUBOPTIMAL": ("#EAB308", "#222222", "#FEF9C3", "#222222"),
+    "MEDIUM": ("#EA580C", "#FFFFFF", "#FFEDD5", "#7C2D12"),
+    "LARGE": ("#DC2626", "#FFFFFF", "#FEE2E2", "#7F1D1D"),
+}
+_COLOR_HEATMAP_DOT = "#1E293B"
+_HEATMAP_THRESHOLD = 0.15
+
 _COLOR_PLAYED_RED = "#C0392B"
 _COLOR_PLAYED_TEXT = "#8B1A1A"
 
@@ -165,17 +176,24 @@ def _render_tile_svg(
     tile: str,
     *,
     highlighted: bool = False,
+    highlight_palette: Optional[Tuple[str, str, str, str]] = None,
 ) -> List[str]:
     """Render a single Scrabble tile (natural, assigned blank, or rack '?') as SVG elements."""
     radius = round(size * 0.12, 2)
     is_rack_blank = tile == "?"
     is_board_blank = tile.islower()
-    bg = _COLOR_HIGHLIGHT_BG if highlighted else _COLOR_TILE_BG
-    fg = _COLOR_HIGHLIGHT_FG if highlighted else _COLOR_TILE_FG
-    circle_fill = (
-        _COLOR_HIGHLIGHT_BLANK_CIRCLE if highlighted else _COLOR_BLANK_CIRCLE
-    )
-    blank_fg = _COLOR_HIGHLIGHT_BLANK_FG if highlighted else _COLOR_BLANK_FG
+    if highlighted:
+        bg, fg, circle_fill, blank_fg = highlight_palette or (
+            _COLOR_HIGHLIGHT_BG,
+            _COLOR_HIGHLIGHT_FG,
+            _COLOR_HIGHLIGHT_BLANK_CIRCLE,
+            _COLOR_HIGHLIGHT_BLANK_FG,
+        )
+    else:
+        bg = _COLOR_TILE_BG
+        fg = _COLOR_TILE_FG
+        circle_fill = _COLOR_BLANK_CIRCLE
+        blank_fg = _COLOR_BLANK_FG
 
     elems = [
         f'<rect x="{x:.1f}" y="{y:.1f}" width="{size:.1f}" height="{size:.1f}" '
@@ -272,16 +290,25 @@ def render_board_svg(
     board: Board,
     *,
     highlight_coords: Optional[Set[Tuple[int, int]]] = None,
+    highlight_severity: Optional[str] = None,
     played_overlay: Optional[Dict[Tuple[int, int], str]] = None,
     optimal_label: Optional[str] = None,
+    optimal_prefix: str = "Optimal",
     played_label: Optional[str] = None,
+    heatmap: Optional[Sequence[Sequence[float]]] = None,
     rack: Optional[str] = None,
     unseen_tiles: Optional[str] = None,
     score_header: Optional[Tuple[str, int, str, int]] = None,
     cell_size: int = 30,
 ) -> str:
-    """Render a 15x15 Scrabble board with optional score header, played-move overlay, legend, rack, and unseen tiles."""
+    """Render a 15x15 Scrabble board with optional score header, heatmap dots, severity-colored move, legend, rack, and unseen tiles."""
     highlights = highlight_coords or set()
+    highlight_palette = (
+        SEVERITY_TILE_PALETTES.get(highlight_severity.strip().upper())
+        if highlight_severity
+        else None
+    )
+    legend_swatch_color = highlight_palette[0] if highlight_palette else _COLOR_HIGHLIGHT_BG
     overlay = played_overlay or {}
     margin_left = 26
     header_h = 46 if score_header is not None else 0
@@ -444,7 +471,27 @@ def render_board_svg(
         f'fill="none" stroke="{_COLOR_BORDER}" stroke-width="1.5" />'
     )
 
-    # Render committed purple tiles and gold optimal tiles.
+    # Render optional centered charcoal heat-map dots with thin white halos on empty squares.
+    if heatmap is not None:
+        for r in range(min(BOARD_SIZE, len(heatmap))):
+            row_vals = heatmap[r]
+            for c in range(min(BOARD_SIZE, len(row_vals))):
+                if board.get(r, c) is not None:
+                    continue
+                v = float(row_vals[c])
+                if v < _HEATMAP_THRESHOLD:
+                    continue
+                cx = margin_left + c * cell_size + cell_size / 2.0
+                cy = margin_top + r * cell_size + cell_size / 2.0
+                rad = 4.2 + 6.8 * v
+                alpha = 0.30 + 0.60 * v
+                lines.append(
+                    f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{rad:.1f}" '
+                    f'fill="{_COLOR_HEATMAP_DOT}" fill-opacity="{alpha:.2f}" '
+                    f'stroke="#FFFFFF" stroke-width="1.0" stroke-opacity="0.85" />'
+                )
+
+    # Render committed purple tiles and highlighted move tiles.
     inset = 1.0
     tile_px = cell_size - 2 * inset
     for r in range(BOARD_SIZE):
@@ -461,6 +508,7 @@ def render_board_svg(
                     tile_px,
                     ch,
                     highlighted=((r, c) in highlights),
+                    highlight_palette=highlight_palette,
                 )
             )
 
@@ -472,19 +520,18 @@ def render_board_svg(
 
     cursor_y = margin_top + grid_px + 10
 
-    # Render optional 1-line legend comparing Optimal and Played moves.
+    # Render optional 1-line legend comparing highlighted move and optional Played overlay / heatmap key.
     if has_legend:
         leg_y = cursor_y + 12
         if optimal_label:
             lines.append(
                 f'<rect x="{margin_left + 8}" y="{leg_y - 10}" width="11" height="11" '
-                f'rx="2" fill="{_COLOR_HIGHLIGHT_BG}" />'
+                f'rx="2" fill="{legend_swatch_color}" />'
             )
             lines.append(
                 f'<text x="{margin_left + 24}" y="{leg_y}" '
-                f'font-family="SF Pro Display, Segoe UI, Helvetica Neue, Arial, sans-serif" '
-                f'font-size="11.5" font-weight="600" fill="{_COLOR_COORD_TEXT}">'
-                f'Optimal: {escape(optimal_label)}</text>'
+                f'class="s" font-size="11.5" font-weight="600" fill="{_COLOR_COORD_TEXT}">'
+                f'{escape(optimal_prefix)}: {escape(optimal_label)}</text>'
             )
         if played_label:
             mid_x = margin_left + grid_px * 0.51
@@ -498,9 +545,20 @@ def render_board_svg(
             )
             lines.append(
                 f'<text x="{mid_x + 16:.1f}" y="{leg_y}" '
-                f'font-family="SF Pro Display, Segoe UI, Helvetica Neue, Arial, sans-serif" '
-                f'font-size="11.5" font-weight="600" fill="{_COLOR_PLAYED_TEXT}">'
+                f'class="s" font-size="11.5" font-weight="600" fill="{_COLOR_PLAYED_TEXT}">'
                 f'Played: {escape(played_label)}</text>'
+            )
+        elif heatmap is not None:
+            # Show a compact right-aligned legend key for the charcoal opponent heat-map dots.
+            hx = margin_left + grid_px - 104
+            lines.append(
+                f'<circle cx="{hx:.1f}" cy="{leg_y - 4.5:.1f}" r="5" '
+                f'fill="{_COLOR_HEATMAP_DOT}" fill-opacity="0.75" stroke="#FFFFFF" stroke-width="0.9" />'
+            )
+            lines.append(
+                f'<text x="{hx + 9:.1f}" y="{leg_y}" '
+                f'class="s" font-size="11" font-weight="600" fill="#555566">'
+                f'Opp Ply-1 Heat</text>'
             )
         cursor_y += legend_h
 
@@ -660,18 +718,24 @@ def ensure_turn_board_svg(
     boards_dir: Path,
     *,
     score_header: Optional[Tuple[str, int, str, int]] = None,
+    highlight_severity: Optional[str] = None,
+    label_prefix: str = "Optimal",
+    heatmap: Optional[Sequence[Sequence[float]]] = None,
+    show_played_overlay: bool = True,
+    filename_prefix: str = "",
     relative_prefix: str = "./boards",
     overwrite: bool = False,
 ) -> str:
     """Create a per-turn move SVG if needed and return its relative Markdown path."""
     boards_dir.mkdir(parents=True, exist_ok=True)
     slug = move_slug(optimal_move)
-    filename = f"turn-{display_turn:02d}-{slug}.svg"
+    prefix_part = f"{filename_prefix}-" if filename_prefix else ""
+    filename = f"turn-{display_turn:02d}-{prefix_part}{slug}.svg"
     svg_path = boards_dir / filename
     if overwrite or not svg_path.exists():
         opt_board, opt_coords = apply_move_to_board(pre_board, optimal_move)
         same_move = move_slug(optimal_move) == move_slug(played_move)
-        if same_move:
+        if same_move or not show_played_overlay:
             played_overlay: Optional[Dict[Tuple[int, int], str]] = None
             played_label: Optional[str] = None
         else:
@@ -689,11 +753,14 @@ def ensure_turn_board_svg(
             render_board_svg(
                 opt_board,
                 highlight_coords=opt_coords,
+                highlight_severity=highlight_severity,
                 played_overlay=played_overlay,
                 optimal_label=format_move_legend_label(
                     pre_board, rack, optimal_move, optimal_score
                 ),
+                optimal_prefix=label_prefix,
                 played_label=played_label,
+                heatmap=heatmap,
                 rack=rack,
                 unseen_tiles=unseen,
                 score_header=score_header,

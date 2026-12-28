@@ -33,6 +33,8 @@ _PLY_ROW_RE = re.compile(
     r"^\s*(.+?)\s{2,}([A-Z?]*)\s+(\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+"
     r"(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s+(\d+)\s*$"
 )
+_HEATMAP_CELL_RE = re.compile(r"\x1b\[48;5;(\d+)m.{2}\x1b\[0m")
+_HEATMAP_MARKER_RE = re.compile(r"^__HEATMAP__\s+(.+?)\s*$")
 
 
 @dataclass(frozen=True)
@@ -51,6 +53,7 @@ class MoveSimStats:
     opp_bingo_pct: Optional[float] = None
     your_mean_score: Optional[float] = None
     your_bingo_pct: Optional[float] = None
+    opp_heatmap: Optional[Tuple[Tuple[float, ...], ...]] = None
 
 
 @dataclass(frozen=True)
@@ -180,6 +183,29 @@ def parse_macondo_sim_details_output(raw_output: str) -> Dict[str, MoveSimStats]
     return results
 
 
+def parse_macondo_heatmaps(
+    raw_output: str,
+    ordered_moves: Sequence[str],
+) -> Dict[str, Tuple[Tuple[float, ...], ...]]:
+    """Parse 15x15 ANSI grayscale heat maps emitted by `sim heatmap` in order of ordered_moves."""
+    blocks: List[Tuple[Tuple[float, ...], ...]] = []
+    cur_rows: List[Tuple[float, ...]] = []
+    for line in raw_output.splitlines():
+        codes = _HEATMAP_CELL_RE.findall(line)
+        if len(codes) == BOARD_SIZE:
+            cur_rows.append(tuple(max(0.0, min(1.0, (int(c) - 232) / 23.0)) for c in codes))
+            if len(cur_rows) == BOARD_SIZE:
+                blocks.append(tuple(cur_rows))
+                cur_rows = []
+        else:
+            cur_rows = []
+
+    heatmaps: Dict[str, Tuple[Tuple[float, ...], ...]] = {}
+    for mv, grid in zip(ordered_moves, blocks):
+        heatmaps[_canonical_key(mv)] = grid
+    return heatmaps
+
+
 def run_macondo_turn_sim_details(
     gcg_path: Path,
     turn_index_0based: int,
@@ -188,33 +214,40 @@ def run_macondo_turn_sim_details(
     sim_seconds: float = 1.5,
     plies: int = 2,
     threads: int = 4,
+    include_heatmaps: bool = True,
     macondo_bin: Optional[Path] = None,
 ) -> Dict[str, MoveSimStats]:
-    """Run a brief Macondo 2-ply simulation comparing moves at turn_index_0based and parse per-ply stats."""
+    """Run a brief Macondo 2-ply simulation comparing moves at turn_index_0based and parse per-ply stats and heat maps."""
     add_cmds: List[str] = []
+    ordered_moves: List[str] = []
     seen_cmds = set()
     for mv in moves:
         cmd = _to_macondo_add_move(mv)
         if cmd and cmd not in seen_cmds:
             seen_cmds.add(cmd)
             add_cmds.append(cmd)
-    if len(add_cmds) < 2:
+            ordered_moves.append(mv)
+    if not add_cmds:
         return {}
 
     binary = find_macondo_binary(macondo_bin)
-    # Use a subshell pipeline with a bounded sleep so Macondo runs for sim_seconds then prints sim details.
+    # Use a subshell pipeline with a bounded sleep so Macondo runs for sim_seconds then prints sim details and heat maps.
     lines = [
         f"load {gcg_path.resolve()}",
         f"turn {turn_index_0based}",
         *[f"add {cmd}" for cmd in add_cmds],
         f"sim -plies {plies} -threads {threads}",
     ]
+    post_lines = ["sim stop", "sim details"]
+    if include_heatmaps:
+        for cmd in add_cmds:
+            post_lines.append(f'sim heatmap "{cmd}" 1')
     shell_script = (
         "(\n"
         + "\n".join(f"printf '%s\\n' {subprocess.list2cmdline([ln])}" for ln in lines)
         + f"\nsleep {sim_seconds:.2f}\n"
-        + "printf 'sim stop\\nsim details\\n'\n"
-        + f") | {subprocess.list2cmdline([str(binary)])}"
+        + "\n".join(f"printf '%s\\n' {subprocess.list2cmdline([ln])}" for ln in post_lines)
+        + f"\n) | {subprocess.list2cmdline([str(binary)])}"
     )
     proc = subprocess.run(
         ["/bin/sh", "-c", shell_script],
@@ -223,7 +256,29 @@ def run_macondo_turn_sim_details(
         timeout=max(20, int(sim_seconds) + 20),
         check=False,
     )
-    return parse_macondo_sim_details_output(proc.stdout or "")
+    raw_out = proc.stdout or ""
+    stats = parse_macondo_sim_details_output(raw_out)
+    if include_heatmaps and stats:
+        heatmaps = parse_macondo_heatmaps(raw_out, ordered_moves)
+        for key, st in list(stats.items()):
+            hm = heatmaps.get(key)
+            if hm is not None:
+                stats[key] = MoveSimStats(
+                    move=st.move,
+                    leave=st.leave,
+                    score=st.score,
+                    static_equity=st.static_equity,
+                    leave_value=st.leave_value,
+                    sim_win_pct=st.sim_win_pct,
+                    sim_equity=st.sim_equity,
+                    iterations=st.iterations,
+                    opp_mean_score=st.opp_mean_score,
+                    opp_bingo_pct=st.opp_bingo_pct,
+                    your_mean_score=st.your_mean_score,
+                    your_bingo_pct=st.your_bingo_pct,
+                    opp_heatmap=hm,
+                )
+    return stats
 
 
 def summarize_unseen_pool(pre_board: Board, rack: str) -> str:

@@ -184,25 +184,29 @@ class CombineTests(unittest.TestCase):
             self.assertIn("- **Optimal (MAGPIE):** `10F (R)EALISm` (64)", content)
             self.assertIn("- **Coaching:** Macondo flags 7G S(A)LINE", content)
 
-            # Verify all-turn move SVGs AND spoiler-free position SVGs are generated and linked.
+            # Verify all-turn Played (severity-colored), Optimal (green), and spoiler-free position SVGs exist.
             self.assertTrue((game_dir / "boards" / "final.svg").exists())
             self.assertTrue((game_dir / "boards" / "turn-01-position.svg").exists())
             self.assertTrue((game_dir / "boards" / "turn-01-8D-QUERIDA.svg").exists())
             self.assertTrue((game_dir / "boards" / "turn-02-position.svg").exists())
+            self.assertTrue((game_dir / "boards" / "turn-02-played-I6-ELD.svg").exists())
             self.assertTrue((game_dir / "boards" / "turn-02-7G-SALINE.svg").exists())
             self.assertTrue((game_dir / "boards" / "turn-02-10F-REALISm.svg").exists())
             self.assertIn("[Shareable position (no moves shown)](./boards/turn-01-position.svg)", content)
             self.assertIn("[Shareable position (no moves shown)](./boards/turn-02-position.svg)", content)
             self.assertIn("![Turn 1 Board: 8D QUERIDA](./boards/turn-01-8D-QUERIDA.svg)", content)
-            self.assertIn("![Turn 2 Board (Macondo): 7G S(A)LINE](./boards/turn-02-7G-SALINE.svg)", content)
-            self.assertIn("![Turn 2 Board (MAGPIE): 10F (R)EALISm](./boards/turn-02-10F-REALISm.svg)", content)
-            # Optimal turn SVG should not draw a redundant red played overlay.
+            self.assertIn("![Turn 2 Board (Played (Large)): I6 (E)L(D)](./boards/turn-02-played-I6-ELD.svg)", content)
+            self.assertIn("![Turn 2 Board (Macondo Optimal): 7G S(A)LINE](./boards/turn-02-7G-SALINE.svg)", content)
+            self.assertIn("![Turn 2 Board (MAGPIE Optimal): 10F (R)EALISm](./boards/turn-02-10F-REALISm.svg)", content)
+            # Optimal turn SVG uses green tiles (#1E8E3E); Large Played SVG uses red tiles (#DC2626).
             t1_svg = (game_dir / "boards" / "turn-01-8D-QUERIDA.svg").read_text(encoding="utf-8")
-            self.assertNotIn("Played:", t1_svg)
-            # Spoiler-free position SVG should not contain gold highlights or move legend.
+            self.assertIn("#1E8E3E", t1_svg)
+            t2_played_svg = (game_dir / "boards" / "turn-02-played-I6-ELD.svg").read_text(encoding="utf-8")
+            self.assertIn("#DC2626", t2_played_svg)
+            # Spoiler-free position SVG should not contain move highlights or legend.
             pos2_svg = (game_dir / "boards" / "turn-02-position.svg").read_text(encoding="utf-8")
             self.assertNotIn("Optimal:", pos2_svg)
-            self.assertNotIn("#ECA800", pos2_svg)
+            self.assertNotIn("#1E8E3E", pos2_svg)
 
 
 if __name__ == "__main__":
