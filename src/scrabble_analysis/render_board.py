@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import dataclass
 from html import escape
 from pathlib import Path
 import re
@@ -59,6 +60,130 @@ _COLOR_HEATMAP_YOU2 = "#7E22CE"
 _COLOR_HEATMAP_OPP3 = "#475569"
 _COLOR_HEATMAP_DOT = "#1E293B"
 _HEATMAP_THRESHOLD = 0.10
+
+_COLOR_METRIC_BETTER = "#1E8E3E"
+_COLOR_METRIC_WORSE = "#B91C1C"
+_COLOR_METRIC_MIXED = "#555566"
+_COLOR_METRIC_NEUTRAL = "#222233"
+
+
+@dataclass(frozen=True)
+class SimMetricsCardData:
+    """Pre-colored 5-column simulation metrics rendered in the board SVG card."""
+
+    score: int
+    score_color: str = _COLOR_METRIC_NEUTRAL
+    leave: str = ""
+    leave_value: Optional[float] = None
+    leave_color: str = _COLOR_METRIC_NEUTRAL
+    opp_mean_score: Optional[float] = None
+    opp_score_color: str = _COLOR_METRIC_NEUTRAL
+    opp_bingo_pct: Optional[float] = None
+    opp_bingo_color: str = _COLOR_METRIC_NEUTRAL
+    your_mean_score: Optional[float] = None
+    your_score_color: str = _COLOR_METRIC_NEUTRAL
+    your_bingo_pct: Optional[float] = None
+    your_bingo_color: str = _COLOR_METRIC_NEUTRAL
+    sim_win_pct: Optional[float] = None
+    win_pct_color: str = _COLOR_METRIC_NEUTRAL
+    sim_equity: Optional[float] = None
+    equity_color: str = _COLOR_METRIC_NEUTRAL
+
+
+def _comparative_metric_color(
+    val: Optional[float],
+    ref_vals: Sequence[Optional[float]],
+    *,
+    higher_is_better: bool = True,
+    eps: float = 0.05,
+) -> str:
+    """Color a metric green if strictly better than all refs, red if worse than all, or gray if between/tied."""
+    refs = [v for v in ref_vals if v is not None]
+    if val is None or not refs:
+        return _COLOR_METRIC_NEUTRAL
+    hi, lo = max(refs), min(refs)
+    if higher_is_better:
+        if val > hi + eps:
+            return _COLOR_METRIC_BETTER
+        if val < lo - eps:
+            return _COLOR_METRIC_WORSE
+        return _COLOR_METRIC_MIXED
+    if val < lo - eps:
+        return _COLOR_METRIC_BETTER
+    if val > hi + eps:
+        return _COLOR_METRIC_WORSE
+    return _COLOR_METRIC_MIXED
+
+
+def build_sim_metrics_card(
+    stat: object,
+    ref_stats: Sequence[object],
+    *,
+    leave_str: str = "",
+) -> Optional[SimMetricsCardData]:
+    """Build a SimMetricsCardData comparing stat against ref_stats (duck-typed MoveSimStats)."""
+    opp_mean = getattr(stat, "opp_mean_score", None)
+    if opp_mean is None:
+        return None
+    score = int(getattr(stat, "score", 0))
+    lv_val = getattr(stat, "leave_value", None)
+    opp_bp = getattr(stat, "opp_bingo_pct", None)
+    yr_mean = getattr(stat, "your_mean_score", None)
+    yr_bp = getattr(stat, "your_bingo_pct", None)
+    win_pct = getattr(stat, "sim_win_pct", None)
+    sim_eq = getattr(stat, "sim_equity", None)
+
+    return SimMetricsCardData(
+        score=score,
+        score_color=_comparative_metric_color(
+            float(score),
+            [float(getattr(r, "score", 0)) for r in ref_stats],
+            higher_is_better=True,
+        ),
+        leave=leave_str,
+        leave_value=lv_val,
+        leave_color=_comparative_metric_color(
+            lv_val,
+            [getattr(r, "leave_value", None) for r in ref_stats],
+            higher_is_better=True,
+        ),
+        opp_mean_score=opp_mean,
+        opp_score_color=_comparative_metric_color(
+            opp_mean,
+            [getattr(r, "opp_mean_score", None) for r in ref_stats],
+            higher_is_better=False,
+        ),
+        opp_bingo_pct=opp_bp,
+        opp_bingo_color=_comparative_metric_color(
+            opp_bp,
+            [getattr(r, "opp_bingo_pct", None) for r in ref_stats],
+            higher_is_better=False,
+        ),
+        your_mean_score=yr_mean,
+        your_score_color=_comparative_metric_color(
+            yr_mean,
+            [getattr(r, "your_mean_score", None) for r in ref_stats],
+            higher_is_better=True,
+        ),
+        your_bingo_pct=yr_bp,
+        your_bingo_color=_comparative_metric_color(
+            yr_bp,
+            [getattr(r, "your_bingo_pct", None) for r in ref_stats],
+            higher_is_better=True,
+        ),
+        sim_win_pct=win_pct,
+        win_pct_color=_comparative_metric_color(
+            win_pct,
+            [getattr(r, "sim_win_pct", None) for r in ref_stats],
+            higher_is_better=True,
+        ),
+        sim_equity=sim_eq,
+        equity_color=_comparative_metric_color(
+            sim_eq,
+            [getattr(r, "sim_equity", None) for r in ref_stats],
+            higher_is_better=True,
+        ),
+    )
 
 _COLOR_PLAYED_RED = "#C0392B"
 _COLOR_PLAYED_TEXT = "#8B1A1A"
@@ -300,12 +425,13 @@ def render_board_svg(
     played_label: Optional[str] = None,
     heatmap: Optional[Sequence[Sequence[float]]] = None,
     heatmaps_by_ply: Optional[Sequence[Sequence[Sequence[float]]]] = None,
+    sim_metrics_card: Optional[SimMetricsCardData] = None,
     rack: Optional[str] = None,
     unseen_tiles: Optional[str] = None,
     score_header: Optional[Tuple[str, int, str, int]] = None,
     cell_size: int = 30,
 ) -> str:
-    """Render a 15x15 Scrabble board with optional score header, heatmap dots, severity-colored move, legend, rack, and unseen tiles."""
+    """Render a 15x15 Scrabble board with optional score header, heatmap dots, severity-colored move, sim card, rack, and unseen tiles."""
     highlights = highlight_coords or set()
     highlight_palette = (
         SEVERITY_TILE_PALETTES.get(highlight_severity.strip().upper())
@@ -315,13 +441,15 @@ def render_board_svg(
     legend_swatch_color = highlight_palette[0] if highlight_palette else _COLOR_HIGHLIGHT_BG
     overlay = played_overlay or {}
     margin_left = 26
-    header_h = 46 if score_header is not None else 0
+    header_h = 56 if score_header is not None else 0
     margin_top = 24 + header_h
     margin_right = 12
     grid_px = BOARD_SIZE * cell_size
 
     has_legend = bool(optimal_label or played_label)
     legend_h = 24 if has_legend else 0
+    metrics_card_h = 42 if sim_metrics_card is not None else 0
+    metrics_gap = 8 if sim_metrics_card is not None else 0
 
     rack_clean = (rack or "").strip()
     rack_tile_size = round(cell_size * 1.28)
@@ -351,10 +479,12 @@ def render_board_svg(
 
     bottom_pad = 12
     extra_h = (
-        (10 if (has_legend or rack_clean or unseen_box_h) else 0)
+        (10 if (has_legend or metrics_card_h or rack_clean or unseen_box_h) else 0)
         + legend_h
+        + metrics_card_h
+        + metrics_gap
         + rack_section_h
-        + (10 if (unseen_box_h and (rack_clean or has_legend)) else 0)
+        + (10 if (unseen_box_h and (rack_clean or has_legend or metrics_card_h)) else 0)
         + unseen_box_h
         + bottom_pad
     )
@@ -368,15 +498,18 @@ def render_board_svg(
         f'<rect x="0" y="0" width="{total_w}" height="{total_h}" fill="{_COLOR_BG}" />',
     ]
 
-    # Render optional top scoreboard header with left/right score pills and centered spread pill.
+    # Render optional top scoreboard header with large score pills and centered spread pill.
     if score_header is not None:
         left_name, left_score, right_name, right_score = score_header
         card_y = 8
-        card_h = 34
+        card_h = 44
         pill_y = card_y + 6
-        pill_h = 22
-        pill_w = 44
-        text_y = card_y + 21.5
+        pill_h = 32
+        pill_w = 64
+        diff_w = 70
+        score_y = pill_y + 24.0
+        diff_y = pill_y + 23.0
+        name_y = card_y + 26.5
         diff = left_score - right_score
         if diff > 0:
             diff_str = f"+{diff}"
@@ -387,41 +520,35 @@ def render_board_svg(
         else:
             diff_str = "Tied"
             diff_bg = "#7A7A8C"
-        diff_w = 46
         left_pill_x = margin_left + 8
         left_name_x = left_pill_x + pill_w + 8
         center_x = margin_left + grid_px / 2.0
         right_pill_x = margin_left + grid_px - 8 - pill_w
         right_name_x = right_pill_x - 8
-        left_font_sz = 11.5 if len(left_name) > 17 else 13.0
-        right_font_sz = 11.5 if len(right_name) > 17 else 13.0
+        left_font_sz = 11.0 if len(left_name) > 14 else 13.0
+        right_font_sz = 11.0 if len(right_name) > 14 else 13.0
         lines.extend(
             [
                 f'<rect x="{margin_left}" y="{card_y}" width="{grid_px}" height="{card_h}" '
                 f'rx="6" fill="#F7F7FA" stroke="#E0E0E8" stroke-width="1" />',
                 f'<rect x="{left_pill_x}" y="{pill_y}" width="{pill_w}" height="{pill_h}" '
-                f'rx="5" fill="{_COLOR_TILE_BG}" />',
-                f'<text x="{left_pill_x + pill_w / 2:.1f}" y="{text_y:.1f}" text-anchor="middle" '
-                f'font-family="SF Pro Display, Segoe UI, Helvetica Neue, Arial, sans-serif" '
-                f'font-size="13" font-weight="700" fill="#FFFFFF">{left_score}</text>',
-                f'<text x="{left_name_x}" y="{text_y:.1f}" '
-                f'font-family="SF Pro Display, Segoe UI, Helvetica Neue, Arial, sans-serif" '
-                f'font-size="{left_font_sz:g}" font-weight="700" fill="#222233">'
+                f'rx="6" fill="{_COLOR_TILE_BG}" />',
+                f'<text x="{left_pill_x + pill_w / 2:.1f}" y="{score_y:.1f}" text-anchor="middle" '
+                f'class="s" font-size="22" font-weight="700" fill="#FFFFFF">{left_score}</text>',
+                f'<text x="{left_name_x}" y="{name_y:.1f}" '
+                f'class="s" font-size="{left_font_sz:g}" font-weight="700" fill="#222233">'
                 f'{escape(left_name)}</text>',
                 f'<rect x="{center_x - diff_w / 2:.1f}" y="{pill_y}" width="{diff_w}" height="{pill_h}" '
-                f'rx="5" fill="{diff_bg}" />',
-                f'<text x="{center_x:.1f}" y="{text_y:.1f}" text-anchor="middle" '
-                f'font-family="SF Pro Display, Segoe UI, Helvetica Neue, Arial, sans-serif" '
-                f'font-size="12" font-weight="700" fill="#FFFFFF">{diff_str}</text>',
-                f'<text x="{right_name_x}" y="{text_y:.1f}" text-anchor="end" '
-                f'font-family="SF Pro Display, Segoe UI, Helvetica Neue, Arial, sans-serif" '
-                f'font-size="{right_font_sz:g}" font-weight="600" fill="#444455">'
+                f'rx="6" fill="{diff_bg}" />',
+                f'<text x="{center_x:.1f}" y="{diff_y:.1f}" text-anchor="middle" '
+                f'class="s" font-size="20" font-weight="700" fill="#FFFFFF">{diff_str}</text>',
+                f'<text x="{right_name_x}" y="{name_y:.1f}" text-anchor="end" '
+                f'class="s" font-size="{right_font_sz:g}" font-weight="600" fill="#444455">'
                 f'{escape(right_name)}</text>',
                 f'<rect x="{right_pill_x}" y="{pill_y}" width="{pill_w}" height="{pill_h}" '
-                f'rx="5" fill="#5A5A6E" />',
-                f'<text x="{right_pill_x + pill_w / 2:.1f}" y="{text_y:.1f}" text-anchor="middle" '
-                f'font-family="SF Pro Display, Segoe UI, Helvetica Neue, Arial, sans-serif" '
-                f'font-size="13" font-weight="700" fill="#FFFFFF">{right_score}</text>',
+                f'rx="6" fill="#5A5A6E" />',
+                f'<text x="{right_pill_x + pill_w / 2:.1f}" y="{score_y:.1f}" text-anchor="middle" '
+                f'class="s" font-size="22" font-weight="700" fill="#FFFFFF">{right_score}</text>',
             ]
         )
 
@@ -625,6 +752,74 @@ def render_board_svg(
             )
         cursor_y += legend_h
 
+    # Render optional 5-column comparative Sim Metrics Card directly below the legend.
+    if sim_metrics_card is not None:
+        card_y = cursor_y + 2
+        sm = sim_metrics_card
+        sc_markup = f'<tspan fill="{sm.score_color}">{sm.score}</tspan>'
+        lv_val = f"({sm.leave_value:+.1f})" if sm.leave_value is not None else "(-)"
+        if sm.leave:
+            lv_markup = (
+                f'<tspan class="m" fill="#222233">{escape(sm.leave)}</tspan> '
+                f'<tspan fill="{sm.leave_color}">{lv_val}</tspan>'
+            )
+        else:
+            lv_markup = f'<tspan fill="{sm.leave_color}">{lv_val}</tspan>'
+
+        opp_s = f"{sm.opp_mean_score:.1f}" if sm.opp_mean_score is not None else "-"
+        opp_b = f"({sm.opp_bingo_pct:.1f}%)" if sm.opp_bingo_pct is not None else ""
+        opp_markup = (
+            f'<tspan fill="{sm.opp_score_color}">{opp_s}</tspan>'
+            + (f' <tspan fill="{sm.opp_bingo_color}">{opp_b}</tspan>' if opp_b else "")
+        )
+
+        yr_s = f"{sm.your_mean_score:.1f}" if sm.your_mean_score is not None else "-"
+        yr_b = f"({sm.your_bingo_pct:.1f}%)" if sm.your_bingo_pct is not None else ""
+        yr_markup = (
+            f'<tspan fill="{sm.your_score_color}">{yr_s}</tspan>'
+            + (f' <tspan fill="{sm.your_bingo_color}">{yr_b}</tspan>' if yr_b else "")
+        )
+
+        if sm.sim_win_pct is not None and sm.sim_equity is not None:
+            wp_markup = (
+                f'<tspan fill="{sm.win_pct_color}">{sm.sim_win_pct:.1f}%</tspan>'
+                f'<tspan fill="#888899"> / </tspan>'
+                f'<tspan fill="{sm.equity_color}">{sm.sim_equity:+.1f}</tspan>'
+            )
+        else:
+            wp_markup = "-"
+
+        cols = [
+            ("SCORE", sc_markup, 50),
+            ("LEAVE", lv_markup, 100),
+            ("OPP NEXT (BINGO)", opp_markup, 102),
+            ("YOUR NEXT (BINGO)", yr_markup, 102),
+            ("WIN% / EQUITY", wp_markup, 96),
+        ]
+        lines.append(
+            f'<rect x="{margin_left}" y="{card_y}" width="{grid_px}" height="{metrics_card_h}" '
+            f'rx="6" fill="#F7F7FA" stroke="#E0E0E8" stroke-width="1" />'
+        )
+        cx_cursor = float(margin_left)
+        for idx_c, (hdr_txt, markup, cw) in enumerate(cols):
+            if idx_c > 0:
+                lines.append(
+                    f'<line x1="{cx_cursor:.1f}" y1="{card_y + 7}" '
+                    f'x2="{cx_cursor:.1f}" y2="{card_y + metrics_card_h - 7}" '
+                    f'stroke="#DDDDE6" stroke-width="1" />'
+                )
+            mid_x = cx_cursor + cw / 2.0
+            lines.append(
+                f'<text x="{mid_x:.1f}" y="{card_y + 15}" text-anchor="middle" '
+                f'class="s" font-size="8.3" font-weight="700" fill="#666677">{hdr_txt}</text>'
+            )
+            lines.append(
+                f'<text x="{mid_x:.1f}" y="{card_y + 32}" text-anchor="middle" '
+                f'class="s" font-size="10.8" font-weight="700" fill="#222233">{markup}</text>'
+            )
+            cx_cursor += cw
+        cursor_y += metrics_card_h + metrics_gap
+
     # Render the optional rack row centered beneath the board/legend in Woogles purple.
     if rack_clean:
         n_tiles = len(rack_clean)
@@ -785,7 +980,9 @@ def ensure_turn_board_svg(
     label_prefix: str = "Optimal",
     heatmap: Optional[Sequence[Sequence[float]]] = None,
     heatmaps_by_ply: Optional[Sequence[Sequence[Sequence[float]]]] = None,
+    sim_metrics_card: Optional[SimMetricsCardData] = None,
     show_played_overlay: bool = True,
+    include_score_leave_in_legend: Optional[bool] = None,
     filename_prefix: str = "",
     relative_prefix: str = "./boards",
     overwrite: bool = False,
@@ -812,6 +1009,16 @@ def ensure_turn_board_svg(
             played_label = format_move_legend_label(
                 pre_board, rack, played_move, played_score
             )
+        show_sc_lv = (
+            include_score_leave_in_legend
+            if include_score_leave_in_legend is not None
+            else (sim_metrics_card is None)
+        )
+        opt_legend = (
+            format_move_legend_label(pre_board, rack, optimal_move, optimal_score)
+            if show_sc_lv
+            else optimal_move
+        )
         unseen = compute_unseen_tiles(pre_board, rack)
         svg_path.write_text(
             render_board_svg(
@@ -819,13 +1026,12 @@ def ensure_turn_board_svg(
                 highlight_coords=opt_coords,
                 highlight_severity=highlight_severity,
                 played_overlay=played_overlay,
-                optimal_label=format_move_legend_label(
-                    pre_board, rack, optimal_move, optimal_score
-                ),
+                optimal_label=opt_legend,
                 optimal_prefix=label_prefix,
                 played_label=played_label,
                 heatmap=heatmap,
                 heatmaps_by_ply=heatmaps_by_ply,
+                sim_metrics_card=sim_metrics_card,
                 rack=rack,
                 unseen_tiles=unseen,
                 score_header=score_header,

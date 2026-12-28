@@ -12,6 +12,7 @@ from scrabble_analysis.coach import CoachingNarrative, render_coaching_markdown
 from scrabble_analysis.gcg import parse_gcg
 from scrabble_analysis.render_board import (
     apply_move_to_board,
+    build_sim_metrics_card,
     compute_move_leave,
     compute_unseen_tiles,
     format_move_legend_label,
@@ -19,6 +20,7 @@ from scrabble_analysis.render_board import (
     move_slug,
     render_board_svg,
 )
+from scrabble_analysis.sim_details import MoveSimStats
 
 
 class RenderBoardTests(unittest.TestCase):
@@ -235,6 +237,61 @@ class RenderBoardTests(unittest.TestCase):
         self.assertIn(">Opp1</text>", svg3)
         self.assertIn(">You2</text>", svg3)
         self.assertIn(">Opp3</text>", svg3)
+
+    def test_5col_sim_metrics_card_comparative_colors(self) -> None:
+        """Verify 5-column Sim Metrics Card colors metrics green/red/gray relative to comparisons."""
+        played = MoveSimStats(
+            move="E10 (R)HO",
+            score=25,
+            leave_value=7.6,
+            sim_win_pct=70.0,
+            sim_equity=10.0,
+            opp_mean_score=44.4,
+            opp_bingo_pct=15.3,
+            your_mean_score=44.8,
+            your_bingo_pct=17.1,
+        )
+        opt = MoveSimStats(
+            move="M11 (KI)LO",
+            score=16,
+            leave_value=9.1,
+            sim_win_pct=71.0,
+            sim_equity=12.0,
+            opp_mean_score=41.3,
+            opp_bingo_pct=17.6,
+            your_mean_score=43.3,
+            your_bingo_pct=19.5,
+        )
+        card = build_sim_metrics_card(played, [opt], leave_str="LNOSU")
+        self.assertIsNotNone(card)
+        assert card is not None
+        # Higher score = green; worse leave = red; opp higher score = red, lower bingo = green.
+        self.assertEqual(card.score_color, "#1E8E3E")
+        self.assertEqual(card.leave_color, "#B91C1C")
+        self.assertEqual(card.opp_score_color, "#B91C1C")
+        self.assertEqual(card.opp_bingo_color, "#1E8E3E")
+        self.assertEqual(card.your_score_color, "#1E8E3E")
+        self.assertEqual(card.your_bingo_color, "#B91C1C")
+
+        # Value between two engine optimals renders gray (#555566).
+        opt2 = MoveSimStats(move="ALT", score=30, leave_value=5.0, opp_mean_score=40.0)
+        card_mid = build_sim_metrics_card(played, [opt, opt2], leave_str="LNOSU")
+        assert card_mid is not None
+        self.assertEqual(card_mid.score_color, "#555566")
+        self.assertEqual(card_mid.leave_color, "#555566")
+
+        svg = render_board_svg(
+            Board(),
+            optimal_label="E10 (R)HO",
+            optimal_prefix="Played (Small)",
+            sim_metrics_card=card,
+            score_header=("Mike Thelen", 123, "Barb Floyd", 76),
+        )
+        self.assertIn(">SCORE</text>", svg)
+        self.assertIn(">LEAVE</text>", svg)
+        self.assertIn("LNOSU", svg)
+        self.assertIn("(+7.6)", svg)
+        self.assertIn('font-size="22"', svg)
 
 
 if __name__ == "__main__":

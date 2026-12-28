@@ -17,6 +17,8 @@ from scrabble_analysis.extract import GeminiClient
 from scrabble_analysis.gcg import EventKind, GcgGame, parse_gcg
 from scrabble_analysis.render_board import (
     build_score_header,
+    build_sim_metrics_card,
+    compute_move_leave,
     compute_unseen_tiles,
     ensure_position_board_svg,
     ensure_turn_board_svg,
@@ -397,35 +399,28 @@ def collect_turn_deep_contexts(
         is_mistake = any(
             t is not None and (not t.was_optimal) for t in (mac_t, mag_t)
         )
+        cand_moves: List[str] = [ref.played_move]
+        for t in (mac_t, mag_t):
+            if t is not None and _canonical_move_key(t.optimal_move) not in {
+                _canonical_move_key(m) for m in cand_moves
+            }:
+                cand_moves.append(t.optimal_move)
+
         hotspots: Dict[str, Tuple[str, ...]] = {}
         move_stats: Dict[str, Any] = {}
-        if is_mistake:
-            cand_moves: List[str] = [ref.played_move]
-            for t in (mac_t, mag_t):
-                if t is not None and t.optimal_move not in cand_moves:
-                    cand_moves.append(t.optimal_move)
+        if is_mistake or len(cand_moves) >= 2:
             for mv in cand_moves:
                 hs = analyze_move_hotspots(pre_board, mv)
                 if hs:
                     hotspots[mv] = hs
-            if run_sim and ref.tiles_in_bag > 0 and len(cand_moves) >= 2:
-                try:
-                    move_stats = run_macondo_turn_sim_details(
-                        gcg_path,
-                        ply - 1,
-                        cand_moves,
-                        sim_seconds=sim_seconds,
-                    )
-                except Exception:
-                    move_stats = {}
-        elif run_sim and ref.tiles_in_bag > 0:
-            # Run a brief 1-move simulation on optimal turns to capture the opponent Ply-1 heat map.
+        if run_sim and ref.tiles_in_bag > 0:
+            dur = sim_seconds if len(cand_moves) >= 2 else min(0.5, sim_seconds)
             try:
                 move_stats = run_macondo_turn_sim_details(
                     gcg_path,
                     ply - 1,
-                    [ref.played_move],
-                    sim_seconds=min(0.5, sim_seconds),
+                    cand_moves,
+                    sim_seconds=dur,
                 )
             except Exception:
                 move_stats = {}
@@ -756,10 +751,13 @@ def ensure_combined_board_svgs(
 
         dc = (deep_contexts or {}).get(turn_num)
 
-        def _hm_plies_for(mv: str) -> Optional[Tuple[Tuple[Tuple[float, ...], ...], ...]]:
+        def _stat_for(mv: str):
             if dc is None:
                 return None
-            st = dc.move_stats.get(_sim_canonical_key(mv))
+            return dc.move_stats.get(_sim_canonical_key(mv))
+
+        def _hm_plies_for(mv: str) -> Optional[Tuple[Tuple[Tuple[float, ...], ...], ...]]:
+            st = _stat_for(mv)
             if st is None:
                 return None
             if st.heatmaps_by_ply:
@@ -767,6 +765,14 @@ def ensure_combined_board_svgs(
             if st.opp_heatmap is not None:
                 return (st.opp_heatmap,)
             return None
+
+        def _card_for(mv: str, ref_moves: Sequence[str]):
+            st = _stat_for(mv)
+            if st is None:
+                return None
+            ref_sts = [rs for rm in ref_moves if (rs := _stat_for(rm)) is not None]
+            lv_str = compute_move_leave(pre_board, ref.rack, mv)
+            return build_sim_metrics_card(st, ref_sts, leave_str=lv_str)
 
         played_key = _canonical_move_key(ref.played_move)
         worst_sev = _worst_severity(mac_t, mag_t)
@@ -806,15 +812,22 @@ def ensure_combined_board_svgs(
                 highlight_severity="OPTIMAL",
                 label_prefix="Optimal (Played)",
                 heatmaps_by_ply=_hm_plies_for(ref.played_move),
+                sim_metrics_card=_card_for(ref.played_move, []),
                 show_played_overlay=False,
+                include_score_leave_in_legend=False,
                 relative_prefix=relative_prefix,
                 overwrite=overwrite,
             )
             entries.append(("Optimal (Played)", ref.played_move, ref.played_score, rel))
         else:
-            # Separate severity-colored Played SVG with its own opponent heat map.
+            # Separate severity-colored Played SVG with its own opponent heat map and comparative metrics card.
             sev_name = severity_display_name(worst_sev)
             played_label = f"Played ({sev_name})"
+            opt_ref_moves = [
+                opt_t.optimal_move
+                for _, opt_t in opt_items
+                if _canonical_move_key(opt_t.optimal_move) != played_key
+            ]
             rel_played = ensure_turn_board_svg(
                 pre_board,
                 ref.rack,
@@ -828,7 +841,9 @@ def ensure_combined_board_svgs(
                 highlight_severity=worst_sev,
                 label_prefix=played_label,
                 heatmaps_by_ply=_hm_plies_for(ref.played_move),
+                sim_metrics_card=_card_for(ref.played_move, opt_ref_moves),
                 show_played_overlay=False,
+                include_score_leave_in_legend=False,
                 filename_prefix="played",
                 relative_prefix=relative_prefix,
                 overwrite=overwrite,
@@ -839,6 +854,11 @@ def ensure_combined_board_svgs(
             for label, opt_t in opt_items:
                 if _canonical_move_key(opt_t.optimal_move) == played_key:
                     continue
+                svg_prefix = (
+                    label
+                    if label in ("Macondo Optimal", "MAGPIE Optimal")
+                    else "Optimal"
+                )
                 rel_opt = ensure_turn_board_svg(
                     pre_board,
                     opt_t.rack,
@@ -850,9 +870,11 @@ def ensure_combined_board_svgs(
                     boards_dir,
                     score_header=score_hdr,
                     highlight_severity="OPTIMAL",
-                    label_prefix="Optimal",
+                    label_prefix=svg_prefix,
                     heatmaps_by_ply=_hm_plies_for(opt_t.optimal_move),
+                    sim_metrics_card=_card_for(opt_t.optimal_move, [ref.played_move]),
                     show_played_overlay=False,
+                    include_score_leave_in_legend=False,
                     relative_prefix=relative_prefix,
                     overwrite=overwrite,
                 )
