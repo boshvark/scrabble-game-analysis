@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -54,6 +55,7 @@ class MoveSimStats:
     your_mean_score: Optional[float] = None
     your_bingo_pct: Optional[float] = None
     opp_heatmap: Optional[Tuple[Tuple[float, ...], ...]] = None
+    heatmaps_by_ply: Optional[Tuple[Tuple[Tuple[float, ...], ...], ...]] = None
 
 
 @dataclass(frozen=True)
@@ -186,8 +188,10 @@ def parse_macondo_sim_details_output(raw_output: str) -> Dict[str, MoveSimStats]
 def parse_macondo_heatmaps(
     raw_output: str,
     ordered_moves: Sequence[str],
-) -> Dict[str, Tuple[Tuple[float, ...], ...]]:
-    """Parse 15x15 ANSI grayscale heat maps emitted by `sim heatmap` in order of ordered_moves."""
+    *,
+    plies: int = 3,
+) -> Dict[str, Tuple[Tuple[Tuple[float, ...], ...], ...]]:
+    """Parse 15x15 ANSI grayscale heat maps emitted by `sim heatmap` grouped per move across plies."""
     blocks: List[Tuple[Tuple[float, ...], ...]] = []
     cur_rows: List[Tuple[float, ...]] = []
     for line in raw_output.splitlines():
@@ -200,9 +204,12 @@ def parse_macondo_heatmaps(
         else:
             cur_rows = []
 
-    heatmaps: Dict[str, Tuple[Tuple[float, ...], ...]] = {}
-    for mv, grid in zip(ordered_moves, blocks):
-        heatmaps[_canonical_key(mv)] = grid
+    heatmaps: Dict[str, Tuple[Tuple[Tuple[float, ...], ...], ...]] = {}
+    for idx, mv in enumerate(ordered_moves):
+        start = idx * plies
+        chunk = blocks[start : start + plies]
+        if chunk:
+            heatmaps[_canonical_key(mv)] = tuple(chunk)
     return heatmaps
 
 
@@ -211,13 +218,13 @@ def run_macondo_turn_sim_details(
     turn_index_0based: int,
     moves: Sequence[str],
     *,
-    sim_seconds: float = 1.5,
-    plies: int = 2,
-    threads: int = 4,
+    sim_seconds: float = 1.2,
+    plies: int = 3,
+    threads: Optional[int] = None,
     include_heatmaps: bool = True,
     macondo_bin: Optional[Path] = None,
 ) -> Dict[str, MoveSimStats]:
-    """Run a brief Macondo 2-ply simulation comparing moves at turn_index_0based and parse per-ply stats and heat maps."""
+    """Run a brief Macondo multi-ply simulation comparing moves at turn_index_0based and parse per-ply stats and heat maps."""
     add_cmds: List[str] = []
     ordered_moves: List[str] = []
     seen_cmds = set()
@@ -230,18 +237,21 @@ def run_macondo_turn_sim_details(
     if not add_cmds:
         return {}
 
+    worker_threads = threads if threads is not None else min(8, os.cpu_count() or 4)
     binary = find_macondo_binary(macondo_bin)
     # Use a subshell pipeline with a bounded sleep so Macondo runs for sim_seconds then prints sim details and heat maps.
     lines = [
         f"load {gcg_path.resolve()}",
         f"turn {turn_index_0based}",
         *[f"add {cmd}" for cmd in add_cmds],
-        f"sim -plies {plies} -threads {threads}",
+        f"sim -plies {plies} -threads {worker_threads}",
     ]
     post_lines = ["sim stop", "sim details"]
     if include_heatmaps:
+        # Macondo sim heatmap ply argument is 0-indexed: 0 = Opp1, 1 = You2, 2 = Opp3.
         for cmd in add_cmds:
-            post_lines.append(f'sim heatmap "{cmd}" 1')
+            for p_idx in range(plies):
+                post_lines.append(f'sim heatmap "{cmd}" {p_idx}')
     shell_script = (
         "(\n"
         + "\n".join(f"printf '%s\\n' {subprocess.list2cmdline([ln])}" for ln in lines)
@@ -259,10 +269,10 @@ def run_macondo_turn_sim_details(
     raw_out = proc.stdout or ""
     stats = parse_macondo_sim_details_output(raw_out)
     if include_heatmaps and stats:
-        heatmaps = parse_macondo_heatmaps(raw_out, ordered_moves)
+        heatmaps = parse_macondo_heatmaps(raw_out, ordered_moves, plies=plies)
         for key, st in list(stats.items()):
-            hm = heatmaps.get(key)
-            if hm is not None:
+            hm_tuple = heatmaps.get(key)
+            if hm_tuple:
                 stats[key] = MoveSimStats(
                     move=st.move,
                     leave=st.leave,
@@ -276,7 +286,8 @@ def run_macondo_turn_sim_details(
                     opp_bingo_pct=st.opp_bingo_pct,
                     your_mean_score=st.your_mean_score,
                     your_bingo_pct=st.your_bingo_pct,
-                    opp_heatmap=hm,
+                    opp_heatmap=hm_tuple[0],
+                    heatmaps_by_ply=hm_tuple,
                 )
     return stats
 

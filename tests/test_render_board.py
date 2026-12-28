@@ -214,6 +214,28 @@ class RenderBoardTests(unittest.TestCase):
         self.assertIn('stroke="#FFFFFF"', svg)
         self.assertIn("Opp Ply-1 Heat", svg)
 
+        # Verify 3-ply Style B concentric circles (Opp1 / You2 purple / Opp3) at 0.10 threshold.
+        h0 = [[0.0] * 15 for _ in range(15)]
+        h1 = [[0.0] * 15 for _ in range(15)]
+        h2 = [[0.0] * 15 for _ in range(15)]
+        h0[0][0] = 0.8
+        h1[0][1] = 0.5
+        h2[0][2] = 0.12  # Above 0.10 threshold -> should render Opp3 ring.
+        svg3 = render_board_svg(
+            board,
+            highlight_coords={(7, 7), (7, 8), (7, 9)},
+            highlight_severity="OPTIMAL",
+            optimal_label="8H CAT (10)",
+            heatmaps_by_ply=(h0, h1, h2),
+        )
+        self.assertIn('fill="#1E8E3E"', svg3)
+        self.assertIn('fill="#0F172A"', svg3)
+        self.assertIn('fill="#7E22CE"', svg3)
+        self.assertIn('fill="#475569"', svg3)
+        self.assertIn(">Opp1</text>", svg3)
+        self.assertIn(">You2</text>", svg3)
+        self.assertIn(">Opp3</text>", svg3)
+
 
 if __name__ == "__main__":
     unittest.main()

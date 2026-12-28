@@ -54,8 +54,11 @@ SEVERITY_TILE_PALETTES: Dict[str, Tuple[str, str, str, str]] = {
     "MEDIUM": ("#EA580C", "#FFFFFF", "#FFEDD5", "#7C2D12"),
     "LARGE": ("#DC2626", "#FFFFFF", "#FEE2E2", "#7F1D1D"),
 }
+_COLOR_HEATMAP_OPP1 = "#0F172A"
+_COLOR_HEATMAP_YOU2 = "#7E22CE"
+_COLOR_HEATMAP_OPP3 = "#475569"
 _COLOR_HEATMAP_DOT = "#1E293B"
-_HEATMAP_THRESHOLD = 0.15
+_HEATMAP_THRESHOLD = 0.10
 
 _COLOR_PLAYED_RED = "#C0392B"
 _COLOR_PLAYED_TEXT = "#8B1A1A"
@@ -296,6 +299,7 @@ def render_board_svg(
     optimal_prefix: str = "Optimal",
     played_label: Optional[str] = None,
     heatmap: Optional[Sequence[Sequence[float]]] = None,
+    heatmaps_by_ply: Optional[Sequence[Sequence[Sequence[float]]]] = None,
     rack: Optional[str] = None,
     unseen_tiles: Optional[str] = None,
     score_header: Optional[Tuple[str, int, str, int]] = None,
@@ -471,8 +475,49 @@ def render_board_svg(
         f'fill="none" stroke="{_COLOR_BORDER}" stroke-width="1.5" />'
     )
 
-    # Render optional centered charcoal heat-map dots with thin white halos on empty squares.
-    if heatmap is not None:
+    # Render optional centered heat-map dots (3-ply player-coded concentric or 1-ply charcoal).
+    if heatmaps_by_ply is not None and len(heatmaps_by_ply) >= 2:
+        h0 = heatmaps_by_ply[0]
+        h1 = heatmaps_by_ply[1]
+        h2 = heatmaps_by_ply[2] if len(heatmaps_by_ply) >= 3 else None
+        for r in range(BOARD_SIZE):
+            for c in range(BOARD_SIZE):
+                if board.get(r, c) is not None:
+                    continue
+                v0 = float(h0[r][c]) if r < len(h0) and c < len(h0[r]) else 0.0
+                v1 = float(h1[r][c]) if r < len(h1) and c < len(h1[r]) else 0.0
+                v2 = (
+                    float(h2[r][c])
+                    if h2 is not None and r < len(h2) and c < len(h2[r])
+                    else 0.0
+                )
+                c1 = v0
+                c2 = max(v0, v1)
+                c3 = max(v0, v1, v2)
+                cx = margin_left + c * cell_size + cell_size / 2.0
+                cy = margin_top + r * cell_size + cell_size / 2.0
+                if h2 is not None and c3 >= _HEATMAP_THRESHOLD:
+                    r3 = 5.5 + 7.5 * c3
+                    lines.append(
+                        f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r3:.1f}" '
+                        f'fill="{_COLOR_HEATMAP_OPP3}" fill-opacity="0.26" '
+                        f'stroke="#FFFFFF" stroke-width="0.8" stroke-opacity="0.75" />'
+                    )
+                if c2 >= _HEATMAP_THRESHOLD:
+                    r2 = 4.2 + 5.8 * c2
+                    lines.append(
+                        f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r2:.1f}" '
+                        f'fill="{_COLOR_HEATMAP_YOU2}" fill-opacity="0.52" '
+                        f'stroke="#FFFFFF" stroke-width="0.7" stroke-opacity="0.80" />'
+                    )
+                if c1 >= _HEATMAP_THRESHOLD:
+                    r1 = 2.8 + 4.2 * c1
+                    lines.append(
+                        f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r1:.1f}" '
+                        f'fill="{_COLOR_HEATMAP_OPP1}" fill-opacity="0.92" '
+                        f'stroke="#FFFFFF" stroke-width="0.8" stroke-opacity="0.85" />'
+                    )
+    elif heatmap is not None:
         for r in range(min(BOARD_SIZE, len(heatmap))):
             row_vals = heatmap[r]
             for c in range(min(BOARD_SIZE, len(row_vals))):
@@ -548,6 +593,24 @@ def render_board_svg(
                 f'class="s" font-size="11.5" font-weight="600" fill="{_COLOR_PLAYED_TEXT}">'
                 f'Played: {escape(played_label)}</text>'
             )
+        elif heatmaps_by_ply is not None and len(heatmaps_by_ply) >= 2:
+            # Show a compact right-aligned 3-ply player-coded legend key.
+            x0 = margin_left + grid_px - 155
+            lines.extend(
+                [
+                    f'<circle cx="{x0}" cy="{leg_y - 4.5:.1f}" r="4.2" fill="{_COLOR_HEATMAP_OPP1}" fill-opacity="0.92" />',
+                    f'<text x="{x0 + 7}" y="{leg_y}" class="s" font-size="10.5" font-weight="600" fill="#444455">Opp1</text>',
+                    f'<circle cx="{x0 + 48}" cy="{leg_y - 4.5:.1f}" r="5.0" fill="{_COLOR_HEATMAP_YOU2}" fill-opacity="0.52" />',
+                    f'<text x="{x0 + 56}" y="{leg_y}" class="s" font-size="10.5" font-weight="600" fill="#444455">You2</text>',
+                ]
+            )
+            if len(heatmaps_by_ply) >= 3:
+                lines.extend(
+                    [
+                        f'<circle cx="{x0 + 100}" cy="{leg_y - 4.5:.1f}" r="5.8" fill="{_COLOR_HEATMAP_OPP3}" fill-opacity="0.26" />',
+                        f'<text x="{x0 + 109}" y="{leg_y}" class="s" font-size="10.5" font-weight="600" fill="#444455">Opp3</text>',
+                    ]
+                )
         elif heatmap is not None:
             # Show a compact right-aligned legend key for the charcoal opponent heat-map dots.
             hx = margin_left + grid_px - 104
@@ -721,6 +784,7 @@ def ensure_turn_board_svg(
     highlight_severity: Optional[str] = None,
     label_prefix: str = "Optimal",
     heatmap: Optional[Sequence[Sequence[float]]] = None,
+    heatmaps_by_ply: Optional[Sequence[Sequence[Sequence[float]]]] = None,
     show_played_overlay: bool = True,
     filename_prefix: str = "",
     relative_prefix: str = "./boards",
@@ -761,6 +825,7 @@ def ensure_turn_board_svg(
                 optimal_prefix=label_prefix,
                 played_label=played_label,
                 heatmap=heatmap,
+                heatmaps_by_ply=heatmaps_by_ply,
                 rack=rack,
                 unseen_tiles=unseen,
                 score_header=score_header,

@@ -756,11 +756,17 @@ def ensure_combined_board_svgs(
 
         dc = (deep_contexts or {}).get(turn_num)
 
-        def _hm_for(mv: str) -> Optional[Tuple[Tuple[float, ...], ...]]:
+        def _hm_plies_for(mv: str) -> Optional[Tuple[Tuple[Tuple[float, ...], ...], ...]]:
             if dc is None:
                 return None
             st = dc.move_stats.get(_sim_canonical_key(mv))
-            return st.opp_heatmap if st is not None else None
+            if st is None:
+                return None
+            if st.heatmaps_by_ply:
+                return st.heatmaps_by_ply
+            if st.opp_heatmap is not None:
+                return (st.opp_heatmap,)
+            return None
 
         played_key = _canonical_move_key(ref.played_move)
         worst_sev = _worst_severity(mac_t, mag_t)
@@ -799,7 +805,7 @@ def ensure_combined_board_svgs(
                 score_header=score_hdr,
                 highlight_severity="OPTIMAL",
                 label_prefix="Optimal (Played)",
-                heatmap=_hm_for(ref.played_move),
+                heatmaps_by_ply=_hm_plies_for(ref.played_move),
                 show_played_overlay=False,
                 relative_prefix=relative_prefix,
                 overwrite=overwrite,
@@ -821,7 +827,7 @@ def ensure_combined_board_svgs(
                 score_header=score_hdr,
                 highlight_severity=worst_sev,
                 label_prefix=played_label,
-                heatmap=_hm_for(ref.played_move),
+                heatmaps_by_ply=_hm_plies_for(ref.played_move),
                 show_played_overlay=False,
                 filename_prefix="played",
                 relative_prefix=relative_prefix,
@@ -845,7 +851,7 @@ def ensure_combined_board_svgs(
                     score_header=score_hdr,
                     highlight_severity="OPTIMAL",
                     label_prefix="Optimal",
-                    heatmap=_hm_for(opt_t.optimal_move),
+                    heatmaps_by_ply=_hm_plies_for(opt_t.optimal_move),
                     show_played_overlay=False,
                     relative_prefix=relative_prefix,
                     overwrite=overwrite,
