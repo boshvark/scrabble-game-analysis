@@ -238,8 +238,8 @@ class RenderBoardTests(unittest.TestCase):
         self.assertIn(">You2</text>", svg3)
         self.assertIn(">Opp3</text>", svg3)
 
-    def test_5col_sim_metrics_card_comparative_colors(self) -> None:
-        """Verify 5-column Sim Metrics Card colors metrics green/red/gray relative to comparisons."""
+    def test_5col_sim_metrics_card_deltas_and_optimal_overlays(self) -> None:
+        """Verify 2-row 5-column Sim Metrics Card deltas and dotted green optimal overlays."""
         played = MoveSimStats(
             move="E10 (R)HO",
             score=25,
@@ -265,21 +265,12 @@ class RenderBoardTests(unittest.TestCase):
         card = build_sim_metrics_card(played, [opt], leave_str="LNOSU")
         self.assertIsNotNone(card)
         assert card is not None
-        # Higher score = green; worse leave = red; opp higher score = red, lower bingo = green.
-        self.assertEqual(card.score_color, "#1E8E3E")
-        self.assertEqual(card.leave_color, "#B91C1C")
-        self.assertEqual(card.opp_score_color, "#B91C1C")
-        self.assertEqual(card.opp_bingo_color, "#1E8E3E")
-        self.assertEqual(card.your_score_color, "#1E8E3E")
-        self.assertEqual(card.your_bingo_color, "#B91C1C")
+        self.assertEqual(card.score_refs, (16.0,))
+        self.assertEqual(card.leave_refs, (9.1,))
+        self.assertEqual(card.opp_score_refs, (41.3,))
+        self.assertEqual(card.opp_bingo_refs, (17.6,))
 
-        # Value between two engine optimals renders gray (#555566).
-        opt2 = MoveSimStats(move="ALT", score=30, leave_value=5.0, opp_mean_score=40.0)
-        card_mid = build_sim_metrics_card(played, [opt, opt2], leave_str="LNOSU")
-        assert card_mid is not None
-        self.assertEqual(card_mid.score_color, "#555566")
-        self.assertEqual(card_mid.leave_color, "#555566")
-
+        # Single-engine comparison renders neutral raw values plus colored signed deltas.
         svg = render_board_svg(
             Board(),
             optimal_label="E10 (R)HO",
@@ -290,8 +281,49 @@ class RenderBoardTests(unittest.TestCase):
         self.assertIn(">SCORE</text>", svg)
         self.assertIn(">LEAVE</text>", svg)
         self.assertIn("LNOSU", svg)
-        self.assertIn("(+7.6)", svg)
+        self.assertIn("+7.6", svg)
+        self.assertIn('fill="#1E8E3E">+9</tspan>', svg)
+        self.assertIn('fill="#B91C1C">-1.5</tspan>', svg)
+        self.assertIn('fill="#B91C1C">+3.1</tspan>', svg)
+        self.assertIn('fill="#1E8E3E">-2.3%</tspan>', svg)
         self.assertIn('font-size="22"', svg)
+
+        # Dual-engine disagreement renders dual colored deltas and consistent left/right green badges.
+        opt2 = MoveSimStats(
+            move="ALT",
+            score=30,
+            leave_value=5.0,
+            sim_win_pct=72.5,
+            sim_equity=13.5,
+            opp_mean_score=40.0,
+        )
+        card_dual = build_sim_metrics_card(played, [opt, opt2], leave_str="LNOSU")
+        assert card_dual is not None
+        self.assertEqual(card_dual.score_refs, (16.0, 30.0))
+
+        svg_dual = render_board_svg(
+            Board(),
+            optimal_label="13B AERIE",
+            optimal_prefix="Played (Medium)",
+            sim_metrics_card=card_dual,
+            optimal_overlays=[
+                {(13, 8): "A", (14, 8): "I"},
+                {(14, 8): "A", (14, 9): "I"},
+            ],
+            optimal_overlay_legend="Macondo: I14 AI / MAGPIE: 15H (T)AIRA",
+        )
+        self.assertIn(
+            '<tspan fill="#1E8E3E">+9</tspan><tspan fill="#888899">/</tspan><tspan fill="#B91C1C">-5</tspan>',
+            svg_dual,
+        )
+        self.assertIn("Macondo: I14 AI / MAGPIE: 15H (T)AIRA", svg_dual)
+        self.assertIn('stroke="#1E8E3E" stroke-width="1.7" stroke-dasharray="2.5,1.8"', svg_dual)
+        # Verify both tiles of Engine 0 (I14='A' and I15='I') use left badges (x=268.0),
+        # while both tiles of Engine 1 (I15='A' at x=283.0 and J15='I' at x=313.0) use right badges.
+        self.assertIn('x="268.0" y="416.0" width="11.0" height="11.0" rx="2.2" fill="#1E8E3E"', svg_dual)
+        self.assertIn('x="268.0" y="446.0" width="11.0" height="11.0" rx="2.2" fill="#1E8E3E"', svg_dual)
+        self.assertIn('x="283.0" y="446.0" width="11.0" height="11.0" rx="2.2" fill="#1E8E3E"', svg_dual)
+        self.assertIn('x="313.0" y="446.0" width="11.0" height="11.0" rx="2.2" fill="#1E8E3E"', svg_dual)
 
 
 if __name__ == "__main__":

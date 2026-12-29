@@ -22,6 +22,7 @@ from scrabble_analysis.render_board import (
     compute_unseen_tiles,
     ensure_position_board_svg,
     ensure_turn_board_svg,
+    format_move_legend_label,
     render_board_svg,
     replay_board_and_score_states,
 )
@@ -814,20 +815,44 @@ def ensure_combined_board_svgs(
                 heatmaps_by_ply=_hm_plies_for(ref.played_move),
                 sim_metrics_card=_card_for(ref.played_move, []),
                 show_played_overlay=False,
-                include_score_leave_in_legend=False,
+                include_score_leave_in_legend=True,
                 relative_prefix=relative_prefix,
                 overwrite=overwrite,
             )
             entries.append(("Optimal (Played)", ref.played_move, ref.played_score, rel))
         else:
-            # Separate severity-colored Played SVG with its own opponent heat map and comparative metrics card.
+            # Separate severity-colored Played SVG with dotted-green optimal overlay(s), heatmap, and delta card.
             sev_name = severity_display_name(worst_sev)
             played_label = f"Played ({sev_name})"
-            opt_ref_moves = [
-                opt_t.optimal_move
-                for _, opt_t in opt_items
+            opt_overlay_entries = [
+                (
+                    label,
+                    opt_t.optimal_move,
+                    format_move_legend_label(
+                        pre_board, opt_t.rack, opt_t.optimal_move, opt_t.optimal_score
+                    ),
+                )
+                for label, opt_t in opt_items
                 if _canonical_move_key(opt_t.optimal_move) != played_key
             ]
+            opt_ref_moves = [mv for _, mv, _ in opt_overlay_entries]
+            if len(opt_overlay_entries) == 1:
+                lbl_only, _mv_only, fmt_only = opt_overlay_entries[0]
+                if lbl_only == "Macondo Optimal":
+                    opt_overlay_legend: Optional[str] = f"Macondo: {fmt_only}"
+                elif lbl_only == "MAGPIE Optimal":
+                    opt_overlay_legend = f"MAGPIE: {fmt_only}"
+                else:
+                    opt_overlay_legend = f"Optimal: {fmt_only}"
+            elif len(opt_overlay_entries) >= 2:
+                parts_leg = [
+                    f"{lbl.replace(' Optimal', '')}: {fmt_mv}"
+                    for lbl, _mv, fmt_mv in opt_overlay_entries[:2]
+                ]
+                opt_overlay_legend = " / ".join(parts_leg)
+            else:
+                opt_overlay_legend = None
+
             rel_played = ensure_turn_board_svg(
                 pre_board,
                 ref.rack,
@@ -842,8 +867,10 @@ def ensure_combined_board_svgs(
                 label_prefix=played_label,
                 heatmaps_by_ply=_hm_plies_for(ref.played_move),
                 sim_metrics_card=_card_for(ref.played_move, opt_ref_moves),
+                optimal_overlay_moves=opt_ref_moves,
+                optimal_overlay_legend=opt_overlay_legend,
                 show_played_overlay=False,
-                include_score_leave_in_legend=False,
+                include_score_leave_in_legend=True,
                 filename_prefix="played",
                 relative_prefix=relative_prefix,
                 overwrite=overwrite,
@@ -874,7 +901,7 @@ def ensure_combined_board_svgs(
                     heatmaps_by_ply=_hm_plies_for(opt_t.optimal_move),
                     sim_metrics_card=_card_for(opt_t.optimal_move, [ref.played_move]),
                     show_played_overlay=False,
-                    include_score_leave_in_legend=False,
+                    include_score_leave_in_legend=True,
                     relative_prefix=relative_prefix,
                     overwrite=overwrite,
                 )

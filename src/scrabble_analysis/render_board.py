@@ -65,54 +65,71 @@ _COLOR_METRIC_BETTER = "#1E8E3E"
 _COLOR_METRIC_WORSE = "#B91C1C"
 _COLOR_METRIC_MIXED = "#555566"
 _COLOR_METRIC_NEUTRAL = "#222233"
+_COLOR_OPT_OVERLAY_GREEN = "#1E8E3E"
 
 
 @dataclass(frozen=True)
 class SimMetricsCardData:
-    """Pre-colored 5-column simulation metrics rendered in the board SVG card."""
+    """2-row 5-column simulation metrics with neutral raw values and signed comparison deltas."""
 
     score: int
-    score_color: str = _COLOR_METRIC_NEUTRAL
+    score_refs: Tuple[int, ...] = ()
     leave: str = ""
     leave_value: Optional[float] = None
-    leave_color: str = _COLOR_METRIC_NEUTRAL
+    leave_refs: Tuple[float, ...] = ()
     opp_mean_score: Optional[float] = None
-    opp_score_color: str = _COLOR_METRIC_NEUTRAL
+    opp_score_refs: Tuple[float, ...] = ()
     opp_bingo_pct: Optional[float] = None
-    opp_bingo_color: str = _COLOR_METRIC_NEUTRAL
+    opp_bingo_refs: Tuple[float, ...] = ()
     your_mean_score: Optional[float] = None
-    your_score_color: str = _COLOR_METRIC_NEUTRAL
+    your_score_refs: Tuple[float, ...] = ()
     your_bingo_pct: Optional[float] = None
-    your_bingo_color: str = _COLOR_METRIC_NEUTRAL
+    your_bingo_refs: Tuple[float, ...] = ()
     sim_win_pct: Optional[float] = None
-    win_pct_color: str = _COLOR_METRIC_NEUTRAL
+    win_pct_refs: Tuple[float, ...] = ()
     sim_equity: Optional[float] = None
-    equity_color: str = _COLOR_METRIC_NEUTRAL
+    equity_refs: Tuple[float, ...] = ()
 
 
-def _comparative_metric_color(
-    val: Optional[float],
-    ref_vals: Sequence[Optional[float]],
+def _delta_tspan(
+    diff: float,
     *,
-    higher_is_better: bool = True,
+    higher_is_better: bool,
+    fmt: str = "+.1f",
+    suffix: str = "",
     eps: float = 0.05,
 ) -> str:
-    """Color a metric green if strictly better than all refs, red if worse than all, or gray if between/tied."""
-    refs = [v for v in ref_vals if v is not None]
+    """Format one signed delta tspan colored green (better), red (worse), or gray (tied)."""
+    if abs(diff) <= eps:
+        col = _COLOR_METRIC_MIXED
+    elif (diff > 0) == higher_is_better:
+        col = _COLOR_METRIC_BETTER
+    else:
+        col = _COLOR_METRIC_WORSE
+    return f'<tspan fill="{col}">{format(diff, fmt)}{suffix}</tspan>'
+
+
+def _format_delta_group(
+    val: Optional[float],
+    refs: Sequence[float],
+    *,
+    higher_is_better: bool,
+    fmt: str = "+.1f",
+    suffix: str = "",
+    eps: float = 0.05,
+) -> str:
+    """Format one or two parenthesized signed deltas (dual colored Macondo/MAGPIE when len(refs) > 1)."""
     if val is None or not refs:
-        return _COLOR_METRIC_NEUTRAL
-    hi, lo = max(refs), min(refs)
-    if higher_is_better:
-        if val > hi + eps:
-            return _COLOR_METRIC_BETTER
-        if val < lo - eps:
-            return _COLOR_METRIC_WORSE
-        return _COLOR_METRIC_MIXED
-    if val < lo - eps:
-        return _COLOR_METRIC_BETTER
-    if val > hi + eps:
-        return _COLOR_METRIC_WORSE
-    return _COLOR_METRIC_MIXED
+        return ""
+    parts = [
+        _delta_tspan(val - r, higher_is_better=higher_is_better, fmt=fmt, suffix=suffix, eps=eps)
+        for r in refs
+    ]
+    return (
+        '<tspan fill="#777788">(</tspan>'
+        + '<tspan fill="#888899">/</tspan>'.join(parts)
+        + '<tspan fill="#777788">)</tspan>'
+    )
 
 
 def build_sim_metrics_card(
@@ -125,63 +142,37 @@ def build_sim_metrics_card(
     opp_mean = getattr(stat, "opp_mean_score", None)
     if opp_mean is None:
         return None
-    score = int(getattr(stat, "score", 0))
-    lv_val = getattr(stat, "leave_value", None)
-    opp_bp = getattr(stat, "opp_bingo_pct", None)
-    yr_mean = getattr(stat, "your_mean_score", None)
-    yr_bp = getattr(stat, "your_bingo_pct", None)
-    win_pct = getattr(stat, "sim_win_pct", None)
-    sim_eq = getattr(stat, "sim_equity", None)
-
     return SimMetricsCardData(
-        score=score,
-        score_color=_comparative_metric_color(
-            float(score),
-            [float(getattr(r, "score", 0)) for r in ref_stats],
-            higher_is_better=True,
-        ),
+        score=int(getattr(stat, "score", 0)),
+        score_refs=tuple(int(getattr(r, "score", 0)) for r in ref_stats),
         leave=leave_str,
-        leave_value=lv_val,
-        leave_color=_comparative_metric_color(
-            lv_val,
-            [getattr(r, "leave_value", None) for r in ref_stats],
-            higher_is_better=True,
+        leave_value=getattr(stat, "leave_value", None),
+        leave_refs=tuple(
+            v for r in ref_stats if (v := getattr(r, "leave_value", None)) is not None
         ),
         opp_mean_score=opp_mean,
-        opp_score_color=_comparative_metric_color(
-            opp_mean,
-            [getattr(r, "opp_mean_score", None) for r in ref_stats],
-            higher_is_better=False,
+        opp_score_refs=tuple(
+            v for r in ref_stats if (v := getattr(r, "opp_mean_score", None)) is not None
         ),
-        opp_bingo_pct=opp_bp,
-        opp_bingo_color=_comparative_metric_color(
-            opp_bp,
-            [getattr(r, "opp_bingo_pct", None) for r in ref_stats],
-            higher_is_better=False,
+        opp_bingo_pct=getattr(stat, "opp_bingo_pct", None),
+        opp_bingo_refs=tuple(
+            v for r in ref_stats if (v := getattr(r, "opp_bingo_pct", None)) is not None
         ),
-        your_mean_score=yr_mean,
-        your_score_color=_comparative_metric_color(
-            yr_mean,
-            [getattr(r, "your_mean_score", None) for r in ref_stats],
-            higher_is_better=True,
+        your_mean_score=getattr(stat, "your_mean_score", None),
+        your_score_refs=tuple(
+            v for r in ref_stats if (v := getattr(r, "your_mean_score", None)) is not None
         ),
-        your_bingo_pct=yr_bp,
-        your_bingo_color=_comparative_metric_color(
-            yr_bp,
-            [getattr(r, "your_bingo_pct", None) for r in ref_stats],
-            higher_is_better=True,
+        your_bingo_pct=getattr(stat, "your_bingo_pct", None),
+        your_bingo_refs=tuple(
+            v for r in ref_stats if (v := getattr(r, "your_bingo_pct", None)) is not None
         ),
-        sim_win_pct=win_pct,
-        win_pct_color=_comparative_metric_color(
-            win_pct,
-            [getattr(r, "sim_win_pct", None) for r in ref_stats],
-            higher_is_better=True,
+        sim_win_pct=getattr(stat, "sim_win_pct", None),
+        win_pct_refs=tuple(
+            v for r in ref_stats if (v := getattr(r, "sim_win_pct", None)) is not None
         ),
-        sim_equity=sim_eq,
-        equity_color=_comparative_metric_color(
-            sim_eq,
-            [getattr(r, "sim_equity", None) for r in ref_stats],
-            higher_is_better=True,
+        sim_equity=getattr(stat, "sim_equity", None),
+        equity_refs=tuple(
+            v for r in ref_stats if (v := getattr(r, "sim_equity", None)) is not None
         ),
     )
 
@@ -372,6 +363,50 @@ def _render_tile_svg(
     return elems
 
 
+def _render_dotted_overlay_svg(
+    x: float,
+    y: float,
+    size: float,
+    badges: Sequence[Tuple[str, str]],
+    *,
+    color: str = _COLOR_PLAYED_RED,
+) -> List[str]:
+    """Render a transparent dotted outline with one or two corner letter badges ('left' or 'right')."""
+    radius = round(size * 0.12, 2)
+    elems = [
+        f'<rect x="{x:.1f}" y="{y:.1f}" width="{size:.1f}" height="{size:.1f}" '
+        f'rx="{radius}" ry="{radius}" fill="none" '
+        f'stroke="{color}" stroke-width="1.7" stroke-dasharray="2.5,1.8" />'
+    ]
+    badge_sz = 11.0
+    for side, tile in badges:
+        bx = (x + 1.0) if side == "left" else (x + size - badge_sz - 1.0)
+        by = y + 1.0
+        if tile.islower():
+            bcx = bx + badge_sz / 2.0
+            bcy = by + badge_sz / 2.0
+            elems.append(
+                f'<circle cx="{bcx:.1f}" cy="{bcy:.1f}" r="{badge_sz / 2.0:.1f}" '
+                f'fill="#FFFFFF" stroke="{color}" stroke-width="1.2" />'
+            )
+            elems.append(
+                f'<text x="{bcx:.1f}" y="{bcy + 2.8:.1f}" text-anchor="middle" '
+                f'class="s" font-weight="700" font-size="8.2" fill="{color}">'
+                f'{escape(tile.upper())}</text>'
+            )
+        else:
+            elems.append(
+                f'<rect x="{bx:.1f}" y="{by:.1f}" width="{badge_sz:.1f}" height="{badge_sz:.1f}" '
+                f'rx="2.2" fill="{color}" />'
+            )
+            elems.append(
+                f'<text x="{bx + badge_sz / 2.0:.1f}" y="{by + 8.4:.1f}" text-anchor="middle" '
+                f'class="s" font-weight="700" font-size="8.2" fill="#FFFFFF">'
+                f'{escape(tile.upper())}</text>'
+            )
+    return elems
+
+
 def _render_played_overlay_svg(
     x: float,
     y: float,
@@ -379,39 +414,7 @@ def _render_played_overlay_svg(
     tile: str,
 ) -> List[str]:
     """Render a transparent red dotted outline with a small top-right red letter badge."""
-    radius = round(size * 0.12, 2)
-    elems = [
-        f'<rect x="{x:.1f}" y="{y:.1f}" width="{size:.1f}" height="{size:.1f}" '
-        f'rx="{radius}" ry="{radius}" fill="none" '
-        f'stroke="{_COLOR_PLAYED_RED}" stroke-width="1.7" stroke-dasharray="2.5,1.8" />'
-    ]
-    badge_sz = 11.0
-    bx = x + size - badge_sz - 1.0
-    by = y + 1.0
-    if tile.islower():
-        # Render a circled red badge when the played tile is a blank.
-        bcx = bx + badge_sz / 2.0
-        bcy = by + badge_sz / 2.0
-        elems.append(
-            f'<circle cx="{bcx:.1f}" cy="{bcy:.1f}" r="{badge_sz / 2.0:.1f}" '
-            f'fill="#FFFFFF" stroke="{_COLOR_PLAYED_RED}" stroke-width="1.2" />'
-        )
-        elems.append(
-            f'<text x="{bcx:.1f}" y="{bcy + 2.8:.1f}" text-anchor="middle" '
-            f'class="s" font-weight="700" font-size="8.2" fill="{_COLOR_PLAYED_RED}">'
-            f'{escape(tile.upper())}</text>'
-        )
-    else:
-        elems.append(
-            f'<rect x="{bx:.1f}" y="{by:.1f}" width="{badge_sz:.1f}" height="{badge_sz:.1f}" '
-            f'rx="2.2" fill="{_COLOR_PLAYED_RED}" />'
-        )
-        elems.append(
-            f'<text x="{bx + badge_sz / 2.0:.1f}" y="{by + 8.4:.1f}" text-anchor="middle" '
-            f'class="s" font-weight="700" font-size="8.2" fill="#FFFFFF">'
-            f'{escape(tile.upper())}</text>'
-        )
-    return elems
+    return _render_dotted_overlay_svg(x, y, size, [("right", tile)], color=_COLOR_PLAYED_RED)
 
 
 def render_board_svg(
@@ -420,6 +423,8 @@ def render_board_svg(
     highlight_coords: Optional[Set[Tuple[int, int]]] = None,
     highlight_severity: Optional[str] = None,
     played_overlay: Optional[Dict[Tuple[int, int], str]] = None,
+    optimal_overlays: Optional[Sequence[Dict[Tuple[int, int], str]]] = None,
+    optimal_overlay_legend: Optional[str] = None,
     optimal_label: Optional[str] = None,
     optimal_prefix: str = "Optimal",
     played_label: Optional[str] = None,
@@ -431,7 +436,7 @@ def render_board_svg(
     score_header: Optional[Tuple[str, int, str, int]] = None,
     cell_size: int = 30,
 ) -> str:
-    """Render a 15x15 Scrabble board with optional score header, heatmap dots, severity-colored move, sim card, rack, and unseen tiles."""
+    """Render a 15x15 Scrabble board with optional score header, heatmap dots, severity-colored move, overlays, sim card, rack, and unseen tiles."""
     highlights = highlight_coords or set()
     highlight_palette = (
         SEVERITY_TILE_PALETTES.get(highlight_severity.strip().upper())
@@ -447,8 +452,9 @@ def render_board_svg(
     grid_px = BOARD_SIZE * cell_size
 
     has_legend = bool(optimal_label or played_label)
-    legend_h = 24 if has_legend else 0
-    metrics_card_h = 42 if sim_metrics_card is not None else 0
+    has_opt_legend = bool(optimal_overlay_legend)
+    legend_h = (22 if has_legend else 0) + (18 if has_opt_legend else 0)
+    metrics_card_h = 56 if sim_metrics_card is not None else 0
     metrics_gap = 8 if sim_metrics_card is not None else 0
 
     rack_clean = (rack or "").strip()
@@ -690,20 +696,46 @@ def render_board_svg(
         ty = margin_top + r * cell_size + inset
         lines.extend(_render_played_overlay_svg(tx, ty, tile_px, ch))
 
+    # Overlay recommended optimal move(s) in dotted green (consistent left=engine 1, right=engine 2 when 2 differ).
+    if optimal_overlays:
+        opt_by_sq: Dict[Tuple[int, int], List[Tuple[str, str]]] = {}
+        two_engines = len(optimal_overlays) >= 2
+        for idx_o, ov_map in enumerate(optimal_overlays[:2]):
+            side = ("left" if idx_o == 0 else "right") if two_engines else "right"
+            for pos, ch in ov_map.items():
+                opt_by_sq.setdefault(pos, []).append((side, ch))
+        for (r, c), badges in sorted(opt_by_sq.items()):
+            tx = margin_left + c * cell_size + inset
+            ty = margin_top + r * cell_size + inset
+            lines.extend(
+                _render_dotted_overlay_svg(
+                    tx, ty, tile_px, badges, color=_COLOR_OPT_OVERLAY_GREEN
+                )
+            )
+
     cursor_y = margin_top + grid_px + 10
 
     # Render optional 1-line legend comparing highlighted move and optional Played overlay / heatmap key.
     if has_legend:
         leg_y = cursor_y + 12
         if optimal_label:
+            full_leg_text = f"{optimal_prefix}: {optimal_label}"
+            leg1_font = (
+                "10.2"
+                if (
+                    len(full_leg_text) > 38
+                    and (heatmaps_by_ply is not None or heatmap is not None)
+                )
+                else "11.5"
+            )
             lines.append(
                 f'<rect x="{margin_left + 8}" y="{leg_y - 10}" width="11" height="11" '
                 f'rx="2" fill="{legend_swatch_color}" />'
             )
             lines.append(
                 f'<text x="{margin_left + 24}" y="{leg_y}" '
-                f'class="s" font-size="11.5" font-weight="600" fill="{_COLOR_COORD_TEXT}">'
-                f'{escape(optimal_prefix)}: {escape(optimal_label)}</text>'
+                f'class="s" font-size="{leg1_font}" font-weight="600" fill="{_COLOR_COORD_TEXT}">'
+                f'{escape(full_leg_text)}</text>'
             )
         if played_label:
             mid_x = margin_left + grid_px * 0.51
@@ -750,58 +782,118 @@ def render_board_svg(
                 f'class="s" font-size="11" font-weight="600" fill="#555566">'
                 f'Opp Ply-1 Heat</text>'
             )
-        cursor_y += legend_h
+        cursor_y += 22
 
-    # Render optional 5-column comparative Sim Metrics Card directly below the legend.
+    # Render optional second legend line listing dotted-green optimal play(s) in neutral color.
+    if has_opt_legend:
+        leg2_y = cursor_y + 11
+        lines.append(
+            f'<rect x="{margin_left + 8}" y="{leg2_y - 10}" width="11" height="11" rx="2" '
+            f'fill="none" stroke="{_COLOR_OPT_OVERLAY_GREEN}" stroke-width="1.4" stroke-dasharray="2.2,1.3" />'
+        )
+        lines.append(
+            f'<rect x="{margin_left + 13.5:.1f}" y="{leg2_y - 9.5:.1f}" width="5" height="5" '
+            f'rx="1" fill="{_COLOR_OPT_OVERLAY_GREEN}" />'
+        )
+        opt_leg_text = optimal_overlay_legend or ""
+        leg2_font = "10.0" if len(opt_leg_text) > 64 else "11.0"
+        lines.append(
+            f'<text x="{margin_left + 24}" y="{leg2_y}" '
+            f'class="s" font-size="{leg2_font}" font-weight="600" fill="{_COLOR_COORD_TEXT}">'
+            f'{escape(opt_leg_text)}</text>'
+        )
+        cursor_y += 18
+
+    # Render optional 2-row 5-column Sim Metrics Card with neutral raw values and colored deltas.
     if sim_metrics_card is not None:
-        card_y = cursor_y + 2
+        card_y = cursor_y + 4
         sm = sim_metrics_card
-        sc_markup = f'<tspan fill="{sm.score_color}">{sm.score}</tspan>'
-        lv_val = f"({sm.leave_value:+.1f})" if sm.leave_value is not None else "(-)"
-        if sm.leave:
-            lv_markup = (
-                f'<tspan class="m" fill="#222233">{escape(sm.leave)}</tspan> '
-                f'<tspan fill="{sm.leave_color}">{lv_val}</tspan>'
-            )
-        else:
-            lv_markup = f'<tspan fill="{sm.leave_color}">{lv_val}</tspan>'
+        is_dual = len(sm.score_refs) > 1
+        f_sz = 9.0 if is_dual else 10.4
 
-        opp_s = f"{sm.opp_mean_score:.1f}" if sm.opp_mean_score is not None else "-"
-        opp_b = f"({sm.opp_bingo_pct:.1f}%)" if sm.opp_bingo_pct is not None else ""
-        opp_markup = (
-            f'<tspan fill="{sm.opp_score_color}">{opp_s}</tspan>'
-            + (f' <tspan fill="{sm.opp_bingo_color}">{opp_b}</tspan>' if opp_b else "")
+        sc_r1 = str(sm.score)
+        sc_r2 = _format_delta_group(
+            float(sm.score),
+            [float(x) for x in sm.score_refs],
+            higher_is_better=True,
+            fmt="+g",
+            eps=0.01,
         )
 
-        yr_s = f"{sm.your_mean_score:.1f}" if sm.your_mean_score is not None else "-"
-        yr_b = f"({sm.your_bingo_pct:.1f}%)" if sm.your_bingo_pct is not None else ""
-        yr_markup = (
-            f'<tspan fill="{sm.your_score_color}">{yr_s}</tspan>'
-            + (f' <tspan fill="{sm.your_bingo_color}">{yr_b}</tspan>' if yr_b else "")
+        lv_val_s = f"{sm.leave_value:+.1f}" if sm.leave_value is not None else "-"
+        lv_r1 = (
+            f'<tspan class="m">{escape(sm.leave)}</tspan> {lv_val_s}'
+            if sm.leave
+            else lv_val_s
+        )
+        lv_r2 = _format_delta_group(
+            sm.leave_value, sm.leave_refs, higher_is_better=True
         )
 
-        if sm.sim_win_pct is not None and sm.sim_equity is not None:
-            wp_markup = (
-                f'<tspan fill="{sm.win_pct_color}">{sm.sim_win_pct:.1f}%</tspan>'
-                f'<tspan fill="#888899"> / </tspan>'
-                f'<tspan fill="{sm.equity_color}">{sm.sim_equity:+.1f}</tspan>'
-            )
-        else:
-            wp_markup = "-"
+        opp_s_d = _format_delta_group(
+            sm.opp_mean_score, sm.opp_score_refs, higher_is_better=False
+        )
+        opp_b_d = _format_delta_group(
+            sm.opp_bingo_pct, sm.opp_bingo_refs, higher_is_better=False, suffix="%"
+        )
+        opp_r1 = (
+            f"{sm.opp_mean_score:.1f}" + (f" {opp_s_d}" if opp_s_d else "")
+            if sm.opp_mean_score is not None
+            else "-"
+        )
+        opp_r2 = (
+            f"{sm.opp_bingo_pct:.1f}%" + (f" {opp_b_d}" if opp_b_d else "")
+            if sm.opp_bingo_pct is not None
+            else ""
+        )
+
+        yr_s_d = _format_delta_group(
+            sm.your_mean_score, sm.your_score_refs, higher_is_better=True
+        )
+        yr_b_d = _format_delta_group(
+            sm.your_bingo_pct, sm.your_bingo_refs, higher_is_better=True, suffix="%"
+        )
+        yr_r1 = (
+            f"{sm.your_mean_score:.1f}" + (f" {yr_s_d}" if yr_s_d else "")
+            if sm.your_mean_score is not None
+            else "-"
+        )
+        yr_r2 = (
+            f"{sm.your_bingo_pct:.1f}%" + (f" {yr_b_d}" if yr_b_d else "")
+            if sm.your_bingo_pct is not None
+            else ""
+        )
+
+        wp_d = _format_delta_group(
+            sm.sim_win_pct, sm.win_pct_refs, higher_is_better=True, suffix="%"
+        )
+        eq_d = _format_delta_group(
+            sm.sim_equity, sm.equity_refs, higher_is_better=True
+        )
+        wp_r1 = (
+            f"{sm.sim_win_pct:.1f}%" + (f" {wp_d}" if wp_d else "")
+            if sm.sim_win_pct is not None
+            else "-"
+        )
+        wp_r2 = (
+            f"{sm.sim_equity:+.1f}" + (f" {eq_d}" if eq_d else "")
+            if sm.sim_equity is not None
+            else ""
+        )
 
         cols = [
-            ("SCORE", sc_markup, 50),
-            ("LEAVE", lv_markup, 100),
-            ("OPP NEXT (BINGO)", opp_markup, 102),
-            ("YOUR NEXT (BINGO)", yr_markup, 102),
-            ("WIN% / EQUITY", wp_markup, 96),
+            ("SCORE", sc_r1, sc_r2, 56),
+            ("LEAVE", lv_r1, lv_r2, 82),
+            ("OPP NEXT / BINGO", opp_r1, opp_r2, 108),
+            ("YOUR NEXT / BINGO", yr_r1, yr_r2, 108),
+            ("WIN% / EQUITY", wp_r1, wp_r2, 96),
         ]
         lines.append(
             f'<rect x="{margin_left}" y="{card_y}" width="{grid_px}" height="{metrics_card_h}" '
             f'rx="6" fill="#F7F7FA" stroke="#E0E0E8" stroke-width="1" />'
         )
         cx_cursor = float(margin_left)
-        for idx_c, (hdr_txt, markup, cw) in enumerate(cols):
+        for idx_c, (hdr_txt, r1, r2, cw) in enumerate(cols):
             if idx_c > 0:
                 lines.append(
                     f'<line x1="{cx_cursor:.1f}" y1="{card_y + 7}" '
@@ -810,13 +902,18 @@ def render_board_svg(
                 )
             mid_x = cx_cursor + cw / 2.0
             lines.append(
-                f'<text x="{mid_x:.1f}" y="{card_y + 15}" text-anchor="middle" '
-                f'class="s" font-size="8.3" font-weight="700" fill="#666677">{hdr_txt}</text>'
+                f'<text x="{mid_x:.1f}" y="{card_y + 14}" text-anchor="middle" '
+                f'class="s" font-size="8.0" font-weight="700" fill="#666677">{hdr_txt}</text>'
             )
             lines.append(
-                f'<text x="{mid_x:.1f}" y="{card_y + 32}" text-anchor="middle" '
-                f'class="s" font-size="10.8" font-weight="700" fill="#222233">{markup}</text>'
+                f'<text x="{mid_x:.1f}" y="{card_y + 31}" text-anchor="middle" '
+                f'class="s" font-size="{f_sz:g}" font-weight="700" fill="{_COLOR_METRIC_NEUTRAL}">{r1}</text>'
             )
+            if r2:
+                lines.append(
+                    f'<text x="{mid_x:.1f}" y="{card_y + 47}" text-anchor="middle" '
+                    f'class="s" font-size="{f_sz:g}" font-weight="700" fill="{_COLOR_METRIC_NEUTRAL}">{r2}</text>'
+                )
             cx_cursor += cw
         cursor_y += metrics_card_h + metrics_gap
 
@@ -981,8 +1078,10 @@ def ensure_turn_board_svg(
     heatmap: Optional[Sequence[Sequence[float]]] = None,
     heatmaps_by_ply: Optional[Sequence[Sequence[Sequence[float]]]] = None,
     sim_metrics_card: Optional[SimMetricsCardData] = None,
+    optimal_overlay_moves: Optional[Sequence[str]] = None,
+    optimal_overlay_legend: Optional[str] = None,
     show_played_overlay: bool = True,
-    include_score_leave_in_legend: Optional[bool] = None,
+    include_score_leave_in_legend: bool = True,
     filename_prefix: str = "",
     relative_prefix: str = "./boards",
     overwrite: bool = False,
@@ -1009,14 +1108,21 @@ def ensure_turn_board_svg(
             played_label = format_move_legend_label(
                 pre_board, rack, played_move, played_score
             )
-        show_sc_lv = (
-            include_score_leave_in_legend
-            if include_score_leave_in_legend is not None
-            else (sim_metrics_card is None)
-        )
+        opt_overlays: Optional[List[Dict[Tuple[int, int], str]]] = None
+        if optimal_overlay_moves:
+            opt_overlays = []
+            for omv in optimal_overlay_moves:
+                ob, ocoords = apply_move_to_board(pre_board, omv)
+                opt_overlays.append(
+                    {
+                        pos: ch
+                        for pos in ocoords
+                        if (ch := ob.get(pos[0], pos[1])) is not None
+                    }
+                )
         opt_legend = (
             format_move_legend_label(pre_board, rack, optimal_move, optimal_score)
-            if show_sc_lv
+            if include_score_leave_in_legend
             else optimal_move
         )
         unseen = compute_unseen_tiles(pre_board, rack)
@@ -1026,6 +1132,8 @@ def ensure_turn_board_svg(
                 highlight_coords=opt_coords,
                 highlight_severity=highlight_severity,
                 played_overlay=played_overlay,
+                optimal_overlays=opt_overlays,
+                optimal_overlay_legend=optimal_overlay_legend,
                 optimal_label=opt_legend,
                 optimal_prefix=label_prefix,
                 played_label=played_label,
